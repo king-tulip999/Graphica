@@ -3,9 +3,9 @@
   <!-- Each app has its own version; it changes only when that app is released and equals the tag on its repository (v1.4 = 1.4.0).
        Velocita for SimHub uses Velocita's. The running app reads the version of its own exe. -->
   <PropertyGroup>
-    <TecnicaVersion>5.0.04</TecnicaVersion>
-    <VelocitaVersion>5.0.07</VelocitaVersion>
-    <GraphicaVersion>5.0.04</GraphicaVersion>
+    <TecnicaVersion>5.0.10</TecnicaVersion>
+    <VelocitaVersion>5.0.21</VelocitaVersion>
+    <GraphicaVersion>5.0.05</GraphicaVersion>
   </PropertyGroup>
 
   <PropertyGroup>

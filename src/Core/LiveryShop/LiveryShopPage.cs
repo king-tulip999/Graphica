@@ -1054,6 +1054,7 @@ internal sealed class LiveryShopPage : UserControl, IPage, ITitleTools, IFullWid
             tooOld = blender is null ? BlenderRender.TooOld?.ToString(2) : null,
             minimum = BlenderRender.Minimum.ToString(2),
             busy = BlenderRender.Busy,
+            open = CarModels.CanTag,
         };
     }
 
@@ -1081,6 +1082,18 @@ internal sealed class LiveryShopPage : UserControl, IPage, ITitleTools, IFullWid
         }
         byte[] livery = Convert.FromBase64String(liveryText);
         var dispatcher = Dispatcher;
+        if (job.TryGetProperty("save", out var save) && save.ValueKind == JsonValueKind.True)
+        {
+            if (!CarModels.CanTag) return new { id, error = "Graphica can't do that here." };
+            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Graphica", "Blender cars");
+            Directory.CreateDirectory(folder);
+            string name = string.Concat((Text(message, "name") ?? key).Split(Path.GetInvalidFileNameChars())).Trim();
+            string blend = Path.Combine(folder, (name.Length > 0 ? name : key) + ".blend");
+            await BlenderRender.RenderAsync(blender, job, car, null, livery,
+                text => dispatcher.BeginInvoke(() => Post(new { type = "blender-progress", text })), _renderStop.Token, blend);
+            BlenderRender.OpenInBlender(blender, blend);
+            return new { id, path = blend };
+        }
         byte[] picture = await BlenderRender.RenderAsync(blender, job, car, scene, livery,
             text => dispatcher.BeginInvoke(() => Post(new { type = "blender-progress", text })), _renderStop.Token);
         return new { id, png = Convert.ToBase64String(picture) };

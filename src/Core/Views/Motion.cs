@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -96,7 +96,7 @@ internal static class Motion
         return ease;
     }
 
-    public static bool Enabled => AppServices.Current?.Animations ?? true;
+    public static bool Enabled => (AppServices.Current?.Animations ?? true) && !RenderStall.AnimationsOff;
 
     public static bool Flourish => Enabled && !ScreenshotRunner.Active;
 
@@ -165,8 +165,10 @@ internal static class Motion
     {
         element.BeginAnimation(UIElement.OpacityProperty, null);
         element.Opacity = 1;
+        TerminalFx.Scan(element);
         if (!Enabled || durationMs <= 0) return;
         element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(durationMs)) { FillBehavior = FillBehavior.Stop });
+        RenderStall.Guard(element, durationMs);
     }
 
     public static void FadeTo(UIElement element, double to, double durationMs = 200, Action? done = null)

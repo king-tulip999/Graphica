@@ -19,7 +19,7 @@ internal static class SliderFace
     private static void GrabAnywhere(object sender, MouseButtonEventArgs e)
     {
         if (sender is not Slider slider || !slider.IsEnabled || slider.Template?.FindName("PART_Track", slider) is not Track { Thumb: { } thumb } track) return;
-        for (var d = e.OriginalSource as DependencyObject; d is not null && d != slider; d = System.Windows.Media.VisualTreeHelper.GetParent(d))
+        for (var d = Core.Views.TerminalFx.VisualOf(e.OriginalSource as DependencyObject); d is not null && d != slider; d = Core.Views.TerminalFx.VisualOf(System.Windows.Media.VisualTreeHelper.GetParent(d)))
             if (d == thumb) return;
         double value = track.ValueFromPoint(e.GetPosition(track));
         if (slider.IsSnapToTickEnabled && slider.TickFrequency > 0)

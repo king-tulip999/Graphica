@@ -23,10 +23,10 @@ internal static class Dividers
 
     internal static double Center(double v) => Math.Floor(v) + Hairline.Width / 2;
 
-    internal static void Stroke(DrawingContext dc, Geometry path, Color? accent)
+    internal static void Stroke(DrawingContext dc, Geometry path, Color? accent, bool glow = true)
     {
         if (Pens(accent) is not var (halo, core)) return;
-        foreach (var pen in halo) dc.DrawGeometry(null, pen, path);
+        if (glow) foreach (var pen in halo) dc.DrawGeometry(null, pen, path);
         dc.DrawGeometry(null, core, path);
     }
 
@@ -102,9 +102,21 @@ internal sealed class DividerLine : FrameworkElement
 
     public double BrightTo { get; set; }
 
+    public bool Solid { get; set; }
+
     protected override void OnRender(DrawingContext dc)
     {
         double width = ActualWidth, y = Math.Floor(ActualHeight / 2);
+        if (Solid)
+        {
+            double mid = Dividers.Center(y);
+            var whole = new GeometryGroup();
+            whole.Children.Add(new LineGeometry(new Point(0, mid), new Point(width, mid)));
+            whole.Children.Add(new LineGeometry(new Point(0, mid + 1), new Point(width, mid + 1)));
+            whole.Freeze();
+            Dividers.Stroke(dc, whole, Dividers.AccentOf(this), false);
+            return;
+        }
         if (BrightTo <= BrightFrom || width < 40)
         {
             Dividers.Draw(dc, 0, width, y, FromStart, Dividers.AccentOf(this));

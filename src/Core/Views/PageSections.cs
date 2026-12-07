@@ -89,15 +89,19 @@ internal sealed class SectionView
 
     private static bool Done(Entry entry) => entry.Built && entry.Host.Child is not IStagedBuild { Done: false };
 
-    private void Build(Entry entry)
+    private const int VisibleSteps = 2;
+
+    private void Build(Entry entry, bool all = true)
     {
         if (!entry.Built)
         {
             entry.Built = true;
             entry.Host.Child = entry.Def.Build();
         }
-        if (entry.Host.Child is IStagedBuild staged)
-            while (staged.BuildStep()) { }
+        if (entry.Host.Child is not IStagedBuild staged) return;
+        for (int i = 0; all || i < VisibleSteps; i++)
+            if (!staged.BuildStep()) return;
+        BuildLater(new[] { entry.Def.Id });
     }
 
     public SectionDef? Empty { get; set; }
@@ -151,14 +155,16 @@ internal sealed class SectionView
         var def = next?.Def ?? Empty;
         _heading.Visibility = def is null ? Visibility.Collapsed : Visibility.Visible;
         if (def is null) return;
-        if (next is not null) Build(next);
+        if (next is not null) Build(next, all: false);
         _title.Text = def.Title;
         _beta.Visibility = def.Beta ? Visibility.Visible : Visibility.Collapsed;
         _subtitle.Text = def.Subtitle;
         _subtitle.Visibility = next is null && def.Subtitle.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         _name.ToolTip = def.Subtitle.Length > 0 ? def.Subtitle : null;
-        _tools.Content = def.Tools;
-        _tools.Visibility = def.Tools is null ? Visibility.Collapsed : Visibility.Visible;
+        var tools = def.Tools is { Parent: { } owner } && owner != _tools ? null : def.Tools;
+        _tools.Content = tools;
+        _tools.Visibility = tools is null ? Visibility.Collapsed : Visibility.Visible;
+        if (tools is null && _subtitle.Visibility != Visibility.Visible) _heading.Visibility = Visibility.Collapsed;
         if (next is null) return;
         next.Host.Visibility = Visibility.Visible;
         if (_active) def.Shown?.Invoke();

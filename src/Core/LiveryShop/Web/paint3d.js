@@ -67,7 +67,7 @@ window.LiveryPaint3D = function (A) {
     + '<label class="w">Camera light brightness<input type="range" class="v3cl" min="0.2" max="2" step="0.01"></label>'
     + '<label class="w v3refl">Reflections<input type="range" data-l="refl" min="0" max="2" step="0.05"></label>'
     + '<label class="w v3keep">Field of view<input type="range" data-l="fov" min="15" max="90" step="1"></label>'
-    + '<div class="w v3blend v3keep" style="grid-column:1/-1;align-items:center;text-align:center"><button class="btn primary hidden" data-v3="blender2">Render Blender scenes</button><p class="note v3blendnote hidden"></p></div>'
+    + '<div class="w v3blend v3keep" style="grid-column:1/-1;align-items:center;text-align:center"><button class="btn primary hidden" data-v3="blender2">Render Blender scenes</button><button class="btn hidden" data-v3="blendopen">Open car in Blender</button><p class="note v3blendnote hidden"></p></div>'
     + '</div></div>'
     + '<div class="v3empty hidden"><p class="v3none">No 3D model yet.</p><button class="btn primary hidden" data-v3="dl"></button><button class="btn hidden" data-v3="dlstop">Stop download</button><p class="note v3dlnote hidden">Downloads once, then stays on this PC. Manage downloads in Settings.</p><button class="btn primary" data-v3="load">Load 3D model</button></div>'
     + '<div class="v3empty v3roomfail hidden"><p>The 3D room couldn&#39;t be loaded.</p><button class="btn primary" data-v3="roomretry">Try again</button></div>'
@@ -1954,6 +1954,18 @@ window.LiveryPaint3D = function (A) {
   const bodyMat = new T.MeshPhysicalMaterial({ map: tex, side: T.DoubleSide, clearcoatRoughness: 0.06 });
   bodyMat.defines = { ...bodyMat.defines, DECODE_VIDEO_TEXTURE: '', CAR_PAINT: '' };
   const bodyGlassU = { bodyGlassMap: { value: null }, bodyGlassOn: { value: 0 } };
+  const specC = document.createElement('canvas'), specX = specC.getContext('2d'), specTex = new T.CanvasTexture(specC);
+  specC.width = specC.height = 1024; specTex.flipY = false; specTex.colorSpace = T.NoColorSpace;
+  const paintSpecU = { carSpecMap: { value: specTex }, carSpecOn: { value: 0 } };
+  function paintSpec(b = null) {
+    if (A.finView()) { paintSpecU.carSpecOn.value = 0; return; }
+    const k = specC.width / A.S();
+    specX.save();
+    if (b) { const x0 = Math.max(0, Math.floor(b[0] * k) - 1), y0 = Math.max(0, Math.floor(b[1] * k) - 1), x1 = Math.min(specC.width, Math.ceil(b[2] * k) + 1), y1 = Math.min(specC.height, Math.ceil(b[3] * k) + 1); if (x1 <= x0 || y1 <= y0) { specX.restore(); return; } specX.beginPath(); specX.rect(x0, y0, x1 - x0, y1 - y0); specX.clip(); }
+    specX.setTransform(k, 0, 0, k, 0, 0);
+    try { A.paintSpec ? A.paintSpec(specX, specC.width) : A.paint(specX, 'spec'); } finally { specX.restore(); }
+    specTex.needsUpdate = true; paintSpecU.carSpecOn.value = 1;
+  }
   let wheelParts = [], wheelMats = [], wheelHex = null, wheelSwapT = 0, wheelFin = null, wheelFinKey = '';
   const smooth = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
   function rimWeight(r, g, b) {
@@ -2268,12 +2280,14 @@ window.LiveryPaint3D = function (A) {
     return new Set([...reach].filter(([, st]) => st.all && st.in >= st.all * 0.9 && (spans(st) >= RIM_SPAN || outboard(st))).map(([k]) => k));
   }
   bodyMat.onBeforeCompile = sh => {
-    Object.assign(sh.uniforms, bodyGlassU);
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D bodyGlassMap;uniform float bodyGlassOn;')
+    Object.assign(sh.uniforms, bodyGlassU, paintSpecU);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D bodyGlassMap;uniform float bodyGlassOn;uniform sampler2D carSpecMap;uniform float carSpecOn;')
+      .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>\nvec4 carSp = texture2D( carSpecMap, vMapUv );\nfloat carCoat = ( 1.0 - carSp.b ) * clamp( 1.4 - carSp.g * 255.0 / 90.0, 0.0, 1.0 );\nif ( carSpecOn > 0.5 ) { metalnessFactor = carSp.r; roughnessFactor = max( 0.04, carSp.g ); }')
+      .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nif ( carSpecOn > 0.5 ) {\n#ifdef USE_CLEARCOAT\nmaterial.clearcoat = carCoat;\n#endif\nmaterial.specularColor = mix( vec3( 0.04 ) * ( 1.0 - carCoat ), diffuseColor.rgb, metalnessFactor );\n}')
       .replace('#include <tonemapping_fragment>', 'if ( bodyGlassOn > 0.5 && texture2D( bodyGlassMap, vMapUv ).a < 0.5 ) discard;\n#include <tonemapping_fragment>')
       .replace('void main() {', 'void main() {\nfloat insideSlope = max( abs( dFdx( gl_FragCoord.z ) ), abs( dFdy( gl_FragCoord.z ) ) );\ngl_FragDepth = gl_FragCoord.z + ( gl_FrontFacing ? 0.0 : insideSlope * 4.0 + 0.000002 );');
   };
-  bodyMat.customProgramCacheKey = () => 'bodyGlass5';
+  bodyMat.customProgramCacheKey = () => 'bodyGlass6';
   let glassOverlays = [];
 
   const PART_GLOW = { headlight: ['#fff6ea', 5, 0], taillight: ['#ff1e10', 4, 0], brakelight: ['#ff1e10', 4, 0], ledstrip: ['#eef4ff', 5, 0], dashscreen: ['#ffffff', 1.4, 1], numberboard: ['#ffffff', 1.2, 1] };
@@ -2922,6 +2936,7 @@ window.LiveryPaint3D = function (A) {
     const x0 = Math.max(0, Math.floor(b[0] * K) - 2), y0 = Math.max(0, Math.floor(b[1] * K) - 2), x1 = Math.min(tc.width, Math.ceil(b[2] * K) + 2), y1 = Math.min(tc.height, Math.ceil(b[3] * K) + 2);
     if (x1 <= x0 || y1 <= y0) return;
     paintTexture(design, [x0, y0, x1, y1]);
+    if (design) paintSpec(b);
     if (uploadArea(x0, y0, x1, y1)) return;
     patch.width = x1 - x0; patch.height = y1 - y0;
     patch.getContext('2d', { willReadFrequently: true }).drawImage(tc, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
@@ -2986,8 +3001,9 @@ window.LiveryPaint3D = function (A) {
     const f = A.finish();
     bodyMat.metalness = f[0] / 255;
     bodyMat.roughness = Math.max(0.04, f[1] / 255);
-    bodyMat.clearcoat = A.finView() ? 0 : (1 - f[2] / 255) * Math.max(0, Math.min(1, 1.4 - f[1] / 90));
+    bodyMat.clearcoat = A.finView() ? 0 : Math.max(0.001, (1 - f[2] / 255) * Math.max(0, Math.min(1, 1.4 - f[1] / 90)));
     bodyMat.specularIntensity = 1 - bodyMat.clearcoat;
+    paintSpec();
     // A whole-sheet repaint goes up the same way a dragged area does once the texture exists at this size: letting
     // three.js re-upload the canvas took about 24 ms a frame at 4096², which made every slider step, colour change or
     // nudge with the 3D view open run at about 27 frames a second.
@@ -3027,11 +3043,11 @@ window.LiveryPaint3D = function (A) {
   ssrGeoRT.depthTexture.type = T.FloatType;
   const ssrOutRT = new T.WebGLRenderTarget(1, 1, { type: T.HalfFloatType, depthBuffer: false });
   const ssrCarMeshes = new Set();
-  const ssrGloss = { value: 0 };
+  const ssrGloss = { value: 0 }, ssrSpecOn = { value: 0 };
   const ssrGeoMat = new T.ShaderMaterial({
-    uniforms: { gloss: ssrGloss }, side: T.DoubleSide,
-    vertexShader: 'varying vec3 vN;void main(){vN=normalize(normalMatrix*normal);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
-    fragmentShader: 'uniform float gloss;varying vec3 vN;void main(){vec3 n=normalize(vN)*(gl_FrontFacing?1.0:-1.0);gl_FragColor=vec4(n*0.5+0.5,gloss);}'
+    uniforms: { gloss: ssrGloss, specOn: ssrSpecOn, specMap: { value: specTex } }, side: T.DoubleSide,
+    vertexShader: 'varying vec3 vN;varying vec2 vUv;void main(){vN=normalize(normalMatrix*normal);vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+    fragmentShader: 'uniform float gloss,specOn;uniform sampler2D specMap;varying vec3 vN;varying vec2 vUv;void main(){vec3 n=normalize(vN)*(gl_FrontFacing?1.0:-1.0);float g=gloss;if(specOn>0.5){vec4 sp=texture2D(specMap,vUv);float coat=(1.0-sp.b)*clamp(1.4-sp.g*255.0/90.0,0.0,1.0);float rough=coat>0.3?0.06:max(0.04,sp.g);g=sp.r>0.5?0.0:clamp(1.0-rough/0.25,0.0,1.0)*(coat>0.3?1.0:0.6);}gl_FragColor=vec4(n*0.5+0.5,g);}'
   });
   ssrGeoMat.onBeforeRender = (r, sc, c, g, obj) => {
     let k = -1;
@@ -3046,6 +3062,7 @@ window.LiveryPaint3D = function (A) {
       }
     }
     ssrGloss.value = k;
+    ssrSpecOn.value = obj.material === bodyMat && k >= 0 && !obj.userData.wheelPart && !obj.userData.glass && paintSpecU.carSpecOn.value > 0.5 ? 1 : 0;
     ssrGeoMat.uniformsNeedUpdate = true;
   };
   const ssrMat = new T.ShaderMaterial({
@@ -3577,7 +3594,7 @@ window.LiveryPaint3D = function (A) {
     if (spin && !easeQ) { easeQ = true; easeT = 0; requestAnimationFrame(easeTick); }
   }
 
-  const blendBtn2 = wrap.querySelector('[data-v3=blender2]'), blendNote = wrap.querySelector('.v3blendnote');
+  const blendOpen = wrap.querySelector('[data-v3=blendopen]'), blendBtn2 = wrap.querySelector('[data-v3=blender2]'), blendNote = wrap.querySelector('.v3blendnote');
   const job = wrap.querySelector('.v3job'), jobText = job.querySelector('.v3jobText'), jobTime = job.querySelector('.v3jobTime'), jobFill = job.querySelector('.v3busyBar i');
   let jobAt = 0, jobStart = 0, jobClock = 0, jobLeft = '';
   const clockText = s => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
@@ -3592,6 +3609,7 @@ window.LiveryPaint3D = function (A) {
   function blenderStatus(t) {
     if (t === 'downloading') jobStep('Getting the showroom for Blender…', 0.03);
     else if (t.startsWith('device')) jobStep('Opening the showroom in Blender…', 0.18);
+    else if (t === 'saving') jobStep('Saving the .blend…', 0.9);
     else if (t === 'loading car') jobStep('Loading the car in Blender…', 0.22);
     else if (t === 'rendering') jobStep('Getting the render ready…', 0.26);
     else if (t.startsWith('rendering ')) {
@@ -3635,6 +3653,8 @@ window.LiveryPaint3D = function (A) {
     const ok = !!(blender && blender.found);
     blendBtn2.classList.toggle('hidden', !blender);
     blendBtn2.disabled = ok && blendBusy;
+    blendOpen.classList.toggle('hidden', !(ok && blender.open));
+    blendOpen.disabled = blendBusy;
     blendBtn2.textContent = ok ? 'Render Blender scenes' : blender && blender.tooOld ? 'Update Blender' : 'Download Blender';
     const note = !blender ? '' : ok ? "Photo-style renders of this angle, made in Blender scenes, with lighting and reflections the live view can't show." : blender.tooOld
       ? `Blender ${blender.tooOld} is installed. Render in Blender needs ${blender.minimum ? blender.minimum + ' or newer' : 'a newer version'}.`
@@ -3651,11 +3671,12 @@ window.LiveryPaint3D = function (A) {
     const suns = [sun, fill, ...rims].filter(L => L.visible && L.intensity > 0).map(L => ({ dir: L.position.clone().sub(L.target.position).normalize().toArray(), color: [L.color.r, L.color.g, L.color.b], power: L.intensity, rim: rims.includes(L) }));
     return { env: envHdr(look), refl: scene.environmentIntensity, hemi: { sky: [hemi.color.r, hemi.color.g, hemi.color.b], ground: [hemi.groundColor.r, hemi.groundColor.g, hemi.groundColor.b], level: hemi.visible ? hemi.intensity : 0 }, suns, exposure: lookExposure };
   }
-  async function renderBlender() {
+  async function renderBlender(save) {
     if (blendBusy || !model || !loadedKey) return;
     const space = plainSet() && !garageSet.group, spot = [carCenter.x, ground.position.y, carCenter.z];
-    if (!garageSet.group && !space) { A.toast('Render in Blender needs the showroom. Download it in the light panel first.'); return; }
-    let blendRoom = space ? { blender: { spot, turn: 0, room: null }, lights: { color: [1, 1, 1], level: 0.5, rings: [] }, scene: 'space', space: spaceJob() }
+    if (!save && !garageSet.group && !space) { A.toast('Render in Blender needs the showroom. Download it in the light panel first.'); return; }
+    let blendRoom = save ? { blender: { spot: [0, 0, 0], turn: 0, room: null }, lights: { color: [1, 1, 1], level: 1, rings: [] }, scene: 'car' }
+      : space ? { blender: { spot, turn: 0, room: null }, lights: { color: [1, 1, 1], level: 0.5, rings: [] }, scene: 'space', space: spaceJob() }
       : garageSet.studio && garageSet.studioJob ? { blender: { spot: garageSet.group.position.toArray(), turn: 0, room: null }, lights: null, scene: 'studio', studio: garageSet.studioJob() }
       : garageSet.blender ? { blender: garageSet.blender, lights: null } : null;
     if (!blendRoom) {
@@ -3684,7 +3705,11 @@ window.LiveryPaint3D = function (A) {
       if (A.carDecals) { cx.setTransform(K, 0, 0, K, 0, 0); A.carDecals(cx); cx.setTransform(1, 0, 0, 1, 0, 0); }
       const png = await new Promise(ok => c.toBlob(ok, 'image/png'));
       const livery = await new Promise(ok => { const rd = new FileReader(); rd.onload = () => ok(String(rd.result).split(',')[1]); rd.readAsDataURL(png); });
-      if (!model || (!garageSet.group && !space)) { A.toast('The car changed before the render started. Press Render in Blender again.'); return; }
+      const fc = document.createElement('canvas'), fx = fc.getContext('2d');
+      fc.width = fc.height = Math.min(2048, A.S());
+      fx.setTransform(fc.width / A.S(), 0, 0, fc.width / A.S(), 0, 0); A.paint(fx, 'spec');
+      const finishMap = fc.toDataURL('image/png').split(',')[1];
+      if (!model || (!save && !garageSet.group && !space)) { A.toast('The car changed before the render started. Press Render in Blender again.'); return; }
       model.updateMatrixWorld(true);
       const f = A.finish(), col = stageColor(), body = [];
       const glass = [], cut = [], layers = [];
@@ -3698,15 +3723,15 @@ window.LiveryPaint3D = function (A) {
       const shape = blendShape(), width = blendOpts.width, height = Math.round(width / shape.ratio / 2) * 2, [nearZ, farZ] = carDepthSpan();
       const fov = 2 * Math.atan(Math.tan(camera.fov * Math.PI / 360) * shape.fh / H) * 180 / Math.PI;
       const job = {
-        camLight: camLight.intensity > 0 && !space ? { at: camLight.position.toArray(), level: camLight.intensity, reach: camLight.distance, decay: camLight.decay } : null,
+        camLight: camLight.intensity > 0 && !space && !save ? { at: camLight.position.toArray(), level: camLight.intensity, reach: camLight.distance, decay: camLight.decay } : null,
         mirrors: carMirrorList.filter(e => e.mesh.visible && e.mesh.parent === model).map(e => Array.from(e.mesh.geometry.attributes.position.array, v => Math.round(v * 1e5) / 1e5)),
         focus: { at: (nearZ + farZ) / 2, range: Math.max((farZ - nearZ) / 2, radius * 0.05), near: camera.near, blur: FOCUS_BLUR * 24 * height / shape.fh },
         scene: blendRoom.scene || 'showroom', studio: blendRoom.studio || null, space: blendRoom.space || null,
         width, height, samples: blendOpts.samples, noise: blendOpts.noise, spot: blendRoom.blender.spot, turn: blendRoom.blender.turn, room: blendRoom.blender.room ? blendRoom.blender.room() : null,
-        group: space ? spot : garageSet.group.position.toArray(), model: model.matrixWorld.elements.slice(),
+        save: !!save, group: save || space ? spot : garageSet.group.position.toArray(), model: model.matrixWorld.elements.slice(),
         camera: { position: camera.position.toArray(), quaternion: camera.quaternion.toArray(), fov },
         lights: blendRoom.lights || { color: [col.r, col.g, col.b], level: stageLevel(), rings: (stageRings(true) || []).map(r => { const c = new T.Color(r.color); return { color: [c.r, c.g, c.b], level: r.level }; }) },
-        finish: { metal: f[0] / 255, rough: Math.max(0.04, f[1] / 255), coat: (1 - f[2] / 255) * Math.max(0, Math.min(1, 1.4 - f[1] / 90)) },
+        finish: { metal: f[0] / 255, rough: Math.max(0.04, f[1] / 255), coat: (1 - f[2] / 255) * Math.max(0, Math.min(1, 1.4 - f[1] / 90)) }, finishMap,
         solidParts: meshes.filter(m => m.userData.sunDepthMat && m.userData.gltfPart).map(m => m.userData.gltfPart),
         body, glass, cut, layers: layers.filter(i => !meshes.some(m => m.userData.body && !m.userData.layer && m.userData.gltfMat === i)), bodyGlass: bodyGlassU.bodyGlassOn.value > 0.5,
         wheels: wheelHex || wheelFin ? wheelMats.filter(i => !body.includes(i)) : [], wheelColor: wheelHex ? [1, 3, 5].map(i => parseInt(wheelHex.slice(i, i + 2), 16) / 255) : null,
@@ -3715,7 +3740,9 @@ window.LiveryPaint3D = function (A) {
         wheelFinishMasks: wheelFin ? await wheelMaskPngs('finMask') : {}
       };
       if (carCompressed && !(await picturesForBlender(loadedKey))) { A.toast('The car’s pictures couldn’t be prepared for Blender.'); return; }
-      const r = await A.blenderRender({ car: loadedKey, livery, job });
+      const carName = ((A.carName && A.carName()) || '').replace(/^\(L\) /, '').replace(/[^\w -]+/g, '').trim();
+      const r = await A.blenderRender({ car: loadedKey, livery, job, name: carName });
+      if (save) { A.toast(r && r.path ? 'Opening in Blender. Saved to ' + r.path : (r && r.error) || 'Blender didn’t save the car.'); return; }
       if (!r || r.error || !r.png) { A.toast((r && r.error) || 'Blender didn’t make the picture.'); return; }
       const bin = atob(r.png), bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -3747,6 +3774,7 @@ window.LiveryPaint3D = function (A) {
   blendM.querySelector('[data-v3=blendgo]').addEventListener('click', () => { blendClose(); renderBlender().finally(restorePanels); });
     blendM.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') blendCancel(); });
   blendM.addEventListener('pointerdown', e => e.stopPropagation());
+  blendOpen.addEventListener('click', () => { if (blender && blender.found && blender.open) renderBlender(true); });
   blendBtn2.addEventListener('click', () => { if (blender && blender.found) blendAsk(); else window.open(BLENDER_DOWNLOAD, '_blank'); });
   const shotM = wrap.querySelector('.v3shotM'), shotAspect = shotM.querySelector('.v3saspect'), shotSize = shotM.querySelector('.v3ssize'), shotFmt = shotM.querySelector('.v3sfmt');
   const shotOpts = (() => { try { return { width: 1920, aspect: '16:9', format: 'png', ...JSON.parse(localStorage.getItem('graphica-shot') || '{}') }; } catch (e) { return { width: 1920, aspect: '16:9', format: 'png' }; } })();

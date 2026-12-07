@@ -199,6 +199,8 @@ internal static class DiagnosticReport
 
     private static readonly Regex UsersFolder = new(@"(?i)(\\Users\\)[^\\/\s""':]+", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly Regex Ipv4 = new(@"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b", RegexOptions.Compiled);
+    private static readonly Regex Email = new(@"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex Ipv6 = new(@"(?i)(?<![\w:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?|::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}))(?:%\w+)?(?![\w:])", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     public static string Scrub(string text, string? userName, string? machineName, string? profilePath)
     {
@@ -208,6 +210,8 @@ internal static class DiagnosticReport
         foreach (var (word, mask) in new[] { (userName, "<user>"), (machineName, "<pc>") })
             if (!string.IsNullOrWhiteSpace(word) && word.Length >= 3)
                 text = Regex.Replace(text, @"(?<![\w-])" + Regex.Escape(word) + @"(?![\w-])", mask, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        text = Email.Replace(text, "<email>");
+        text = Ipv6.Replace(text, "<ip>");
         return Ipv4.Replace(text, "<ip>");
     }
 }

@@ -241,10 +241,24 @@ internal sealed class AppServices : IDisposable
 
     internal void SwitchThemeUnsaved(AppTheme theme) => Theme.ThemeManager.Apply(theme);
 
+    public void UseOwnColors(ThemeColors colors)
+    {
+        var c = Config.Ui.OledCustom;
+        c.Colors = colors.Copy();
+        c.Name = Theme.CustomPalette.NameOf(c.Colors);
+        c.Enabled = !c.Colors.IsDefault;
+        ApplyOledCustom(c);
+    }
+
     public void UseOledColors(string? preset)
     {
         var c = Config.Ui.OledCustom;
         c.Use(preset);
+        ApplyOledCustom(c);
+    }
+
+    private void ApplyOledCustom(CustomThemeSettings c)
+    {
         Theme.Themes.SetOledCustom(c);
         if (Config.Ui.Theme != AppTheme.Custom) { SetTheme(AppTheme.Custom); return; }
         Save();
@@ -410,6 +424,7 @@ internal sealed class AppServices : IDisposable
         Safely(Frames.Dispose);
         Safely(Hardware.Dispose);
         Safely(Hotkeys.Dispose);
+        Safely(Updates.Stop);
     }
 
     private static void Safely(Action step)

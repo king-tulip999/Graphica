@@ -111,6 +111,17 @@
     <Geometry x:Key="I.Compass">M12.99 6.74l1.93 3.44M19.136 12a10 10 0 0 1-14.271 0M21 21l-2.16-3.84M3 21l8.02-14.26M14 5a2 2 0 1 1-4 0a2 2 0 1 1 4 0z</Geometry>
     <Geometry x:Key="I.RaceOverlay">M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM5.5 20l5.7-6.8M18.5 20l-5.7-6.8M5 7.4h0.01M7.2 7.4h3.3M5 9.6h0.01M7.2 9.6h3.3M5 11.8h0.01M7.2 11.8h3.3M12 14.5v1.2M12 17v1.8</Geometry>
     <Geometry x:Key="I.Trophy">M6 9H4.5a2.5 2.5 0 0 1 0-5H6M18 9h1.5a2.5 2.5 0 0 0 0-5H18M4 22h16M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22M18 2H6v7a6 6 0 0 0 12 0V2z</Geometry>
+    <Geometry x:Key="I.Lock">M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3</Geometry>
+    <Geometry x:Key="I.Unlock">M6 11h12v9H6zM8 11V8a4 4 0 0 1 7.5-1.9</Geometry>
+    <Geometry x:Key="I.AlignLeft">M4 3v18M8 7h12v4H8zM8 13h8v4H8z</Geometry>
+    <Geometry x:Key="I.AlignCenter">M12 3v18M6 7h12v4H6zM8 13h8v4H8z</Geometry>
+    <Geometry x:Key="I.AlignRight">M20 3v18M4 7h12v4H4zM8 13h8v4H8z</Geometry>
+    <Geometry x:Key="I.AlignTop">M3 4h18M7 8v12h4V8zM13 8v8h4V8z</Geometry>
+    <Geometry x:Key="I.AlignMiddle">M3 12h18M7 6v12h4V6zM13 8v8h4V8z</Geometry>
+    <Geometry x:Key="I.AlignBottom">M3 20h18M7 4v12h4V4zM13 8v8h4V8z</Geometry>
+    <Geometry x:Key="I.Mirror">M12 3v3M12 10v4M12 18v3M9 7 3 17h6zM15 7l6 10h-6z</Geometry>
+    <Geometry x:Key="I.Group">M3 3h18v18H3zM7 7h6v5H7zM11 12h6v5h-6z</Geometry>
+    <Geometry x:Key="I.Grip">M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01</Geometry>
     <Geometry x:Key="I.Keyboard">M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10</Geometry>
     <!-- Settings → Diagnostics -->
     <Geometry x:Key="F.TradingPaints">F1 M1.83,9.56 14.62,9.56 12.98,22.03 8.16,22.03 8.72,18 5.44,20.95 2.34,17.67 5.86,14.3 1.17,14.3zM22.17,14.44 9.38,14.44 11.02,1.97 15.84,1.97 15.28,6 18.56,3.05 21.66,6.33 18.14,9.7 22.83,9.7z</Geometry>

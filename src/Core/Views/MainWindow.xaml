@@ -12,17 +12,19 @@
         <WindowChrome CaptionHeight="44" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False" />
     </WindowChrome.WindowChrome>
 
+    <Grid>
     <Grid x:Name="Root">
         <!-- ================================================= content -->
         <Grid x:Name="ContentArea" Background="{DynamicResource WindowBg}">
             <Grid.RowDefinitions>
-                <RowDefinition Height="42" />
+                <RowDefinition Height="54" />
                 <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
             <!-- every theme: contour lines (Assets/BackdropLines.png, a mask recoloured per theme),
                  behind the whole window -->
-            <v:TopographyBackdrop x:Name="Backdrop" Grid.RowSpan="2" />
+            <v:TopographyBackdrop x:Name="Backdrop" Grid.RowSpan="3" />
 
             <!-- title bar (draggable; buttons opt out of the caption area) -->
             <DockPanel x:Name="TitleBar" Grid.Row="0" LastChildFill="False">
@@ -43,21 +45,6 @@
                         <c:CaptionGlyph Kind="Close" />
                     </Button>
                 </StackPanel>
-                <!-- Only for a theme with a link (ThemeSpec.Link, set up by FitBrand): its logo in the title bar beside the window
-                     buttons, on every page, as a button (ThemeLogoButton: quiet box, hover = accent glow + "Take me there") that
-                     opens the theme's site. Fades out when the bar gets too narrow for it (FitThemeLogo); the rest of the bar
-                     stays draggable. -->
-                <Button x:Name="ThemeLogo" DockPanel.Dock="Right" Style="{StaticResource ThemeLogoButton}" Click="OnThemeLogoClick"
-                        Height="28" Margin="0,2,11,0" VerticalAlignment="Top" Visibility="Collapsed"
-                        WindowChrome.IsHitTestVisibleInChrome="True">
-                    <Button.ToolTip>
-                        <StackPanel>
-                            <TextBlock x:Name="ThemeLogoTitle" FontWeight="SemiBold" />
-                            <TextBlock x:Name="ThemeLogoTip" Opacity="0.8" />
-                        </StackPanel>
-                    </Button.ToolTip>
-                    <Image x:Name="ThemeLogoImage" Stretch="Uniform" Height="23" RenderOptions.BitmapScalingMode="HighQuality" />
-                </Button>
                 <!-- the current page's own buttons (ITitleTools), left of the window buttons -->
                 <ContentControl x:Name="PageTools" DockPanel.Dock="Right" Focusable="False" Margin="0,7,12,0" VerticalAlignment="Top"
                                 WindowChrome.IsHitTestVisibleInChrome="True" />
@@ -67,7 +54,7 @@
             <v:DividerLine x:Name="TitleRule" Grid.Row="0" VerticalAlignment="Bottom" Margin="0,0,23,0" FromStart="True" />
 
             <!-- the pages, lined up with the page titles (PlaceNav); groups open a menu of their pages or sections -->
-            <v:TitleNav x:Name="Nav" Grid.Row="0" VerticalAlignment="Top" HorizontalAlignment="Left" />
+            <v:TitleNav x:Name="Nav" Grid.Row="0" VerticalAlignment="Top" />
 
             <Grid x:Name="Body" Grid.Row="1">
                 <Grid x:Name="PageArea" ClipToBounds="True">
@@ -75,10 +62,10 @@
                 </Grid>
             </Grid>
 
-            <StackPanel x:Name="Toasts" Grid.RowSpan="2" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,23,19" Width="292" />
+            <StackPanel x:Name="Toasts" Grid.RowSpan="3" VerticalAlignment="Bottom" HorizontalAlignment="Right" Margin="0,0,23,19" Width="292" />
 
             <!-- modal layer for confirmations / prompts -->
-            <Grid x:Name="ModalLayer" Grid.RowSpan="2" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" Background="{DynamicResource Dim}">
+            <Grid x:Name="ModalLayer" Grid.RowSpan="3" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" Background="{DynamicResource Dim}">
                 <ContentControl x:Name="ModalContent" HorizontalAlignment="Center" VerticalAlignment="Center" Focusable="False" />
             </Grid>
         </Grid>
@@ -95,6 +82,7 @@
                 </Button>
             </StackPanel>
         </Grid>
-        <Border x:Name="WindowEdge" BorderThickness="{DynamicResource HairlineEdge}" BorderBrush="{DynamicResource InputEdge}" IsHitTestVisible="False" />
+    </Grid>
+        <Border x:Name="WindowEdge" BorderBrush="{DynamicResource InputEdge}" IsHitTestVisible="False" />
     </Grid>
 </Window>

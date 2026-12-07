@@ -9,7 +9,7 @@ namespace Core.Views;
 
 internal static class SidePick
 {
-    public const double ListWidth = 230, Gap = 12, RowHeight = 36;
+    public const double ListWidth = 250, Gap = 12, RowHeight = 36;
 
     public static Grid Panes(FrameworkElement list, FrameworkElement main)
     {
@@ -86,17 +86,15 @@ internal static class SidePick
         line.Children.Add(label);
         var row = new Border
         {
-            Height = 33, Padding = new Thickness(13, 0, 10, 0), BorderThickness = new Thickness(3, 0, 0, 0), Background = Brushes.Transparent,
+            Height = 33, Padding = new Thickness(15, 0, 10, 0), BorderThickness = Hairline.Edges(), Background = Brushes.Transparent,
             Child = line, Cursor = Cursors.Hand, Focusable = true, FocusVisualStyle = Ui.Res<Style>("FocusRing"),
         };
         row.SetResourceReference(Border.CornerRadiusProperty, "R.Small");
         System.Windows.Automation.AutomationProperties.SetName(row, name);
         void Paint()
         {
-            if (selected) row.SetResourceReference(Border.BorderBrushProperty, "Accent");
-            else row.BorderBrush = Brushes.Transparent;
-            if (selected) row.SetResourceReference(Border.BackgroundProperty, "AccentSoft");
-            else if (row.IsMouseOver) row.SetResourceReference(Border.BackgroundProperty, "TileRaised");
+            Ui.Picked(row, selected);
+            if (!selected && row.IsMouseOver) row.SetResourceReference(Border.BackgroundProperty, "TileRaised");
             else row.Background = Brushes.Transparent;
         }
         Paint();

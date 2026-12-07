@@ -1,0 +1,2159 @@
+﻿using System.Globalization;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using Core.Controls;
+using Core.Plugins.BuiltIn;
+using Core.Services;
+using Core.SessionStats;
+using Core.Theme;
+
+namespace Core.Views.Pages;
+
+internal sealed class StatsPage : UserControl, IPage, IScreenshotStates, IPageHistory, IStatsHost, IRevealAnchor
+{
+    private readonly AppServices _app;
+    private readonly MainWindow _window;
+    private readonly StackPanel _body = new() { Margin = new Thickness(23, 0, 23, 23) };
+    private readonly TextBlock _driver = TextFit.TipWhenTrimmed(new TextBlock { FontSize = 13.5, FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
+    private readonly TextBlock _number = new() { FontSize = 15, FontWeight = FontWeights.ExtraBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+    private readonly Tile _numberPlate = new() { MinWidth = 36, Height = 22, Padding = new Thickness(7, 0, 7, 0), Margin = new Thickness(0, 0, 9, 0) };
+    private readonly StackPanel _driverPlate = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+    private readonly DockPanel _crumbs = new() { LastChildFill = true, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+    private readonly StackPanel _header = new() { Margin = Ui.HeaderMargin, Visibility = Visibility.Collapsed };
+    private readonly StackPanel _tools = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+    private readonly ContentControl _progress = new() { Focusable = false }, _content = new() { Focusable = false };
+    private readonly ScrollViewer _scroll;
+    private readonly SessionFilter _filter = new();
+    private long? _sessionId;
+    private List<int>? _analysisLaps;
+    private string _reference = "session";
+    private ReplayMemory _replay = new();
+    private readonly StatsTabState _tabState = new();
+    private readonly ContentControl _tabBarHost = new() { Focusable = false };
+    private Border? _tabStrip;
+
+    private double _overviewOffset;
+    private int _version;
+    private bool _shown;
+
+    public StatsPage(AppServices app, MainWindow window)
+    {
+        _app = app;
+        _window = window;
+        Content = _scroll = new ScrollViewer { Style = Ui.Res<Style>("PageScroll"), Content = Ui.PageFrame(_body) };
+        Ui.ChainWheel(_scroll);
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape || _sessionId is null || Keyboard.FocusedElement is TextBox) return;
+            e.Handled = true;
+            Back();
+        };
+        var header = _header;
+        var left = new Grid { VerticalAlignment = VerticalAlignment.Center };
+        var title = Ui.PageTitle("Session Stats");
+        title.HorizontalAlignment = HorizontalAlignment.Left;
+        left.Children.Add(title);
+        _crumbs.HorizontalAlignment = HorizontalAlignment.Left;
+        _crumbs.ClipToBounds = !TabCrumbs;
+        left.Children.Add(_crumbs);
+        if (title.Children[0] is EchoTitle titleText)
+            title.SizeChanged += (_, _) =>
+            {
+                double at = TabCrumbs ? 0 : Math.Ceiling(titleText.DrawnWidth) + 16;
+                if (Math.Abs(_crumbs.Margin.Left - at) > 0.5) _crumbs.Margin = new Thickness(at, 0, 0, 0);
+            };
+        _driverPlate.Margin = new Thickness(0, 0, 16, 0);
+        _tools.Children.Add(_driverPlate);
+        _tools.Margin = new Thickness(0, 0, 19, 0);
+        Panel.SetZIndex(left, -1);
+        header.Children.Add(left);
+        _body.Children.Add(header);
+        _body.Children.Add(_tabBarHost);
+        _body.Children.Add(_progress);
+        _body.Children.Add(_content);
+        Ui.Anchor(_content, "stats.all");
+        if (Stats is { } stats)
+        {
+            BuildDriverPlate();
+            var more = Ui.IconButton("I.Sliders", "Units, car number and telemetry files", () => { });
+            more.Click += (_, _) => OpenOptions(more, stats);
+            Ui.Anchor(more, "stats.telemetry");
+            _tools.Children.Add(more);
+            BuildTabBar(stats);
+        }
+    }
+
+    private void BuildTabBar(SessionStatsService stats)
+    {
+        string tab = StatsTabs.Normalize(stats.Settings.Tab);
+        _tabStrip = Ui.PageTabs(StatsTabs.All.Select(t => t.Name).ToList(), Array.FindIndex(StatsTabs.All, t => t.Id == tab), i => SwitchTab(StatsTabs.All[i].Id), "statsTabs");
+        _tabStrip.HorizontalAlignment = HorizontalAlignment.Left;
+        if (_tabStrip.Child is Panel strip)
+            for (int i = 0; i < strip.Children.Count && i < StatsTabs.All.Length; i++)
+                if (strip.Children[i] is FrameworkElement button) Ui.Anchor(button, "stats.tab." + StatsTabs.All[i].Id);
+        var label = new TextBlock { Text = "Period", FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+        label.SetResourceReference(TextBlock.ForegroundProperty, "Heading");
+        var tips = new[] { "Since Monday", "This calendar month", "This iRacing season (12 weeks + week 13)", "Everything" };
+        var choices = new[] { "week", "month", "season", "all" }.Select((id, i) => new Choice(id, StatsTabs.Ranges[i])).ToList();
+        var period = Ui.Combo(choices, stats.Settings.Range, c =>
+        {
+            if (stats.Settings.Range == c.Id) return;
+            stats.Settings.Range = c.Id ?? "season";
+            Changed();
+        }, 170);
+        period.ToolTip = string.Join("\n", StatsTabs.Ranges.Select((name, i) => $"{name}: {tips[i]}"));
+        System.Windows.Automation.AutomationProperties.SetName(period, "Period");
+        Ui.Anchor(period, "stats.period");
+        var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(19, 0, 0, 0), Children = { label, period } };
+        if (_tools.Parent is Panel old) old.Children.Remove(_tools);
+        right.Children.Insert(0, _tools);
+        var row = new TabBarRow();
+        row.Children.Add(_tabStrip);
+        row.Children.Add(right);
+        _tabBarHost.Content = Ui.TabBar(_tabStrip, row);
+    }
+
+    private void SwitchTab(string tab)
+    {
+        if (Stats is not { } stats || stats.Settings.Tab == tab && _sessionId is null) return;
+        stats.Settings.Tab = tab;
+        _app.Save();
+        _sessionId = null;
+        _analysisLaps = null;
+        Refresh();
+        _scroll.ScrollToTop();
+    }
+
+    AppServices IStatsHost.App => _app;
+    MainWindow IStatsHost.Window => _window;
+    StatsTabState IStatsHost.State => _tabState;
+    void IStatsHost.OpenAnalysis(long id, List<int> laps) => Open(id, laps);
+    void IStatsHost.Changed() => Changed();
+
+    void IStatsHost.ShowTab(string tab)
+    {
+        if (Stats is not { } stats) return;
+        tab = StatsTabs.Normalize(tab);
+        if (_tabStrip is not null) Ui.SetSegment(_tabStrip, Array.FindIndex(StatsTabs.All, t => t.Id == tab));
+        if (stats.Settings.Tab != tab || _sessionId is not null) SwitchTab(tab);
+    }
+
+    FrameworkElement IStatsHost.TraceButton() => Stats is { } stats ? TraceSettings.Button(_app, stats, _window) : new Border();
+
+    FrameworkElement IStatsHost.LiveEvents() => EventsPanel();
+
+    public bool Reveal(string anchor)
+    {
+        string? tab = anchor switch
+        {
+            "stats.sessions" or "stats.traces" => "sessions",
+            "stats.raceevents" or "stats.events" => "events",
+            "stats.season" => "season",
+            "stats.activity" or "stats.cars" => "driving",
+            "stats.pairs" => "cars",
+            _ => null,
+        };
+        if (tab is null || Stats is not { } stats || stats.Settings.Tab == tab && _sessionId is null) return false;
+        ((IStatsHost)this).ShowTab(tab);
+        return true;
+    }
+
+    private Button _events = new();
+    private TextBlock _eventsStatus = new();
+    private System.Windows.Shapes.Ellipse _eventsDot = new();
+    private bool? _eventsLive;
+    private RaceEventBars _eventBars = new();
+    private long _eventsVersion = -1;
+
+    private FrameworkElement EventsPanel()
+    {
+        var title = new TextBlock { Text = "Race events", Style = Ui.Res<Style>("H3"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+        var chevron = new Icon { Data = Ui.Res<Geometry>("I.ChevronRight"), Width = 14, Height = 14, VerticalAlignment = VerticalAlignment.Center };
+        chevron.SetResourceReference(Control.ForegroundProperty, "TextMuted");
+        var head = new Grid { Height = 20 };
+        head.ColumnDefinitions.Add(new ColumnDefinition());
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(chevron, 1);
+        head.Children.Add(title);
+        head.Children.Add(chevron);
+        _eventBars.Run(false);
+        _eventBars = new RaceEventBars { Height = 44, Margin = new Thickness(0, 10, 0, 0), ToolTip = "Events per lap: passes, off tracks, incidents and pit stops" };
+        _eventsVersion = -1;
+        _eventsStatus = new TextBlock { Style = Ui.Res<Style>("Caption"), FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        _eventsDot = new System.Windows.Shapes.Ellipse { Width = 7, Height = 7, Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center };
+        var status = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom, Children = { _eventsDot, _eventsStatus } };
+        var body = new Grid { Height = 92 };
+        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        body.RowDefinitions.Add(new RowDefinition());
+        Grid.SetRow(_eventBars, 1);
+        Grid.SetRow(status, 2);
+        body.Children.Add(head);
+        body.Children.Add(_eventBars);
+        body.Children.Add(status);
+        _events = new Button
+        {
+            Style = Ui.Res<Style>("GhostButton"), Content = body, Height = double.NaN, Padding = new Thickness(13, 11, 13, 12),
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Top,
+            ToolTip = "Every pass, off track, incident and pit stop of the session you're in: click one to watch it in iRacing's replay",
+        };
+        _events.SetResourceReference(Control.BackgroundProperty, "TileRaised");
+        _events.Click += (_, _) => Views.RaceEvents.RaceEventsWindow.Open(AppServices.Current);
+        System.Windows.Automation.AutomationProperties.SetName(_events, "Race events");
+        Ui.Anchor(_events, "stats.raceevents");
+        _eventsLive = null;
+        SyncEventsButton();
+        return _events;
+    }
+
+    private void SyncEventsButton()
+    {
+        var snap = SessionStatsPlugin.RaceEventsFeed(_app)?.Snapshot();
+        bool live = snap is { Connected: true } || _app.Telemetry.Status == SimRacing.Telemetry.SimStatus.Connected;
+        string text = !live ? "Waiting for iRacing" : snap is { HasRace: true } ? $"Live · {SimRacing.Race.RaceFormat.Count(snap.Events.Count, "event")}" : "Live";
+        TextCase.Set(_eventsStatus, text);
+        SyncEventBars(snap, live);
+        if (_eventsLive == live) return;
+        bool connected = _eventsLive == false && live;
+        _eventsLive = live;
+        string key = live ? StatsUi.Hue("Sage").Deep : "TextFaint";
+        _eventsDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, key);
+        _eventsStatus.SetResourceReference(TextBlock.ForegroundProperty, live ? key : "TextMuted");
+        if (connected) Dispatcher.BeginInvoke(() => LivePulse.Connected(_eventsDot, _events), System.Windows.Threading.DispatcherPriority.Render);
+    }
+
+    private void SyncEventBars(SimRacing.Race.RaceEventsSnapshot? snap, bool live)
+    {
+        bool race = snap is { HasRace: true };
+        long version = race ? snap!.Version * 2 + (live ? 1 : 0) : -2;
+        if (version != _eventsVersion)
+        {
+            _eventsVersion = version;
+            if (!race) _eventBars.Show(Array.Empty<int[]>(), 0, -1);
+            else
+            {
+                int current = SimRacing.Race.RaceEventLaps.Current(snap!);
+                var (bars, group) = SimRacing.Race.RaceEventLaps.Count(snap!.Events, SimRacing.Race.RaceEventLaps.Slots(snap, current));
+                int filled = current <= 0 ? 0 : (current - 1) / group + 1;
+                _eventBars.Show(bars, filled, live && current > 0 ? filled - 1 : -1);
+            }
+        }
+        _eventBars.Run(_shown && (!race || live));
+    }
+
+    private SessionStatsService? Stats => SessionStatsPlugin.Of(_app);
+
+    private void BuildDriverPlate()
+    {
+        _numberPlate.CornerRadius = ThemeManager.Round(6);
+        _numberPlate.SetResourceReference(Tile.BackgroundProperty, "Accent");
+        _numberPlate.VerticalAlignment = VerticalAlignment.Center;
+        _number.SetResourceReference(TextBlock.ForegroundProperty, "OnAccent");
+        _number.SetResourceReference(TextBlock.FontFamilyProperty, "RaceFont");
+        TextCase.Verbatim(_number);
+        _numberPlate.Child = _number;
+        _numberPlate.ToolTip = "Your car number";
+        _driver.SetResourceReference(TextBlock.ForegroundProperty, "Heading");
+        _driver.FontSize = 14;
+        _driver.MaxWidth = 260;
+        var edit = Ui.IconButton("I.Pencil", "Your car number (blank = the one you used most, league races first)", () => _ = EditNumberAsync(), "QuietIconButton");
+        edit.Margin = new Thickness(6, 0, 0, 0);
+        edit.VerticalAlignment = VerticalAlignment.Center;
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Children = { _numberPlate, _driver, edit } };
+        var pill = new Tile { CornerRadius = ThemeManager.Round(8), BorderThickness = Hairline.Edges(), Padding = new Thickness(4, 0, 2, 0), Child = row, VerticalAlignment = VerticalAlignment.Center };
+        pill.SetResourceReference(Tile.BackgroundProperty, "TileRaised");
+        pill.SetResourceReference(Tile.BorderBrushProperty, "Line");
+        _driverPlate.Children.Add(pill);
+    }
+
+    private void OpenOptions(Button anchor, SessionStatsService stats)
+    {
+        var menu = new ContextMenu { PlacementTarget = anchor, Placement = PlacementMode.Bottom, MinWidth = 178 };
+        Ui.DropBelow(menu);
+        foreach (var (label, imperial) in new[] { ("Metric units", false), ("Imperial units", true) })
+        {
+            var item = new MenuItem { Header = label, IsCheckable = true, IsChecked = stats.Settings.Imperial == imperial };
+            item.Click += (_, _) => { stats.Settings.Imperial = imperial; Changed(); };
+            menu.Items.Add(item);
+        }
+        menu.Items.Add(new Separator());
+        var number = new MenuItem { Header = "Car number…" };
+        number.Click += (_, _) => _ = EditNumberAsync();
+        menu.Items.Add(number);
+        var files = new MenuItem { Header = "Telemetry files…" };
+        files.Click += (_, _) => _ = OpenTelemetryAsync(stats);
+        menu.Items.Add(files);
+        menu.IsOpen = true;
+    }
+
+    private async Task OpenTelemetryAsync(SessionStatsService stats)
+    {
+        var card = new TelemetryFilesCard(_app, _window, stats, bare: true);
+        _telemetry = card;
+        var close = new Button { Content = "Close", Style = Ui.Res<Style>("PrimaryButton"), IsDefault = true, IsCancel = true };
+        close.Click += (_, _) => _window.CloseModal(false);
+        var buttons = new StackPanel { Children = { close } };
+        var shown = _window.ShowModal(Ui.Dialog(_window, "Telemetry files", "", card, buttons, null, 640));
+        close.Focus();
+        await shown;
+        _telemetry = null;
+    }
+
+    private const double CrumbSize = 15.5;
+
+    internal static bool TabCrumbs { get; set; }
+
+    private void ShowCrumbs(SessionSummary? session)
+    {
+        bool drilled = _sessionId is not null;
+        _crumbs.Children.Clear();
+        _crumbs.Visibility = drilled ? Visibility.Visible : Visibility.Collapsed;
+        _header.Visibility = _crumbs.Visibility;
+        _driverPlate.Visibility = !drilled && _driver.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _tools.Visibility = drilled ? Visibility.Collapsed : Visibility.Visible;
+        _tabBarHost.Visibility = drilled ? Visibility.Collapsed : Visibility.Visible;
+        if (!drilled) return;
+        void Crumb(string text, Action? go)
+        {
+            if (TabCrumbs)
+            {
+                TabCrumb(text, go);
+                return;
+            }
+            if (_crumbs.Children.Count > 0)
+            {
+                var chevron = new Icon { Data = Ui.Res<Geometry>("I.ChevronRight"), Width = 12, Height = 12, Margin = new Thickness(4, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center };
+                chevron.SetResourceReference(Control.ForegroundProperty, "TextFaint");
+                _crumbs.Children.Add(chevron);
+            }
+            if (go is null)
+            {
+                var here = new TextBlock { Text = text, Style = Ui.Res<Style>("Body"), FontSize = CrumbSize, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
+                here.SetResourceReference(TextBlock.ForegroundProperty, "Heading");
+                _crumbs.Children.Add(here);
+                return;
+            }
+            var button = new Button { Style = Ui.Res<Style>("QuietButton"), Content = text, FontSize = CrumbSize, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, ToolTip = "Back (Esc)" };
+            button.SetResourceReference(Control.ForegroundProperty, "TextMuted");
+            button.Click += (_, _) => go();
+            _crumbs.Children.Add(button);
+        }
+        void TabCrumb(string text, Action? go)
+        {
+            if (_crumbs.Children.Count > 0)
+            {
+                var slash = new TextBlock { Text = "/", FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0) };
+                slash.SetResourceReference(TextBlock.ForegroundProperty, "TextFaint");
+                _crumbs.Children.Add(slash);
+            }
+            if (go is not null)
+            {
+                var back = Ui.LabeledButton("I.ChevronLeft", text, go, "QuietButton");
+                back.ToolTip = "Back (Esc)";
+                back.VerticalAlignment = VerticalAlignment.Center;
+                back.SetResourceReference(Control.ForegroundProperty, "TextMuted");
+                _crumbs.Children.Add(back);
+                return;
+            }
+            var here = new TextBlock { Text = text, FontSize = 14, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+            here.SetResourceReference(TextBlock.ForegroundProperty, "Heading");
+            _crumbs.Children.Add(here);
+        }
+        string when = session is null ? "Session" : $"{Dates.Short(session.StartUtc.ToLocalTime())} {StatsSessions.TypeName(session.Type)}";
+        Crumb(when, Back);
+        Crumb("Lap analysis", null);
+    }
+
+    private async Task EditNumberAsync()
+    {
+        if (Stats is not { } stats) return;
+        var typed = await _window.Prompt("Car number", "The number shown next to your name. Leave it empty to use the one you raced with most (league races first).",
+            stats.Settings.DriverNumber ?? "", text => text.Trim().TrimStart('#').Length > 4 ? "Up to 4 characters" : null);
+        if (typed is null) return;
+        stats.Settings.DriverNumber = typed;
+        stats.Settings.Normalize();
+        Changed();
+    }
+
+    public void OnShown()
+    {
+        _shown = true;
+        _app.Tick -= SyncEventsButton;
+        _app.Tick += SyncEventsButton;
+        SyncEventsButton();
+        if (Stats is { } stats)
+        {
+            stats.Changed += OnStatsChanged;
+            if (_built.Length > 0 && Inputs(stats) == _built)
+            {
+                _progress.Content = StatsUi.Progress(stats);
+                if (_sessionId is null) _telemetry?.Reload();
+            }
+            else Refresh();
+        }
+        else Refresh();
+    }
+
+    public void OnHidden()
+    {
+        _app.Tick -= SyncEventsButton;
+        _shown = false;
+        _eventBars.Run(false);
+        if (Stats is { } stats) stats.Changed -= OnStatsChanged;
+    }
+
+    private long _importRefreshed;
+
+    private void OnStatsChanged()
+    {
+        if (_shown && Stats is { } stats && (_analysisLaps is not null || stats.Importing is not null && Environment.TickCount64 - _importRefreshed < ImportRefreshMs))
+        {
+            _progress.Content = StatsUi.Progress(stats);
+            return;
+        }
+        _importRefreshed = Environment.TickCount64;
+        Refresh();
+    }
+
+    private const long ImportRefreshMs = 15_000;
+
+    private void Changed()
+    {
+        _app.Save();
+        Refresh();
+    }
+
+    private void Open(long session, List<int> laps)
+    {
+        if (_sessionId is null) _overviewOffset = _scroll.VerticalOffset;
+        if (_sessionId != session) { _reference = "session"; _replay = new(); }
+        _sessionId = session;
+        _analysisLaps = laps;
+        Refresh();
+        _scroll.ScrollToTop();
+        _window.RecordHistory();
+    }
+
+    private void Back()
+    {
+        if (_sessionId is { } id) _tabState.Session = id;
+        _analysisLaps = null;
+        _sessionId = null;
+        Refresh(restoreOffset: true);
+        _window.RecordHistory();
+    }
+
+    private sealed record View(long? Session, string? Laps);
+
+    public object? HistoryState => new View(_sessionId, _analysisLaps is null ? null : string.Join(",", _analysisLaps));
+
+    public void RestoreHistory(object? state)
+    {
+        if (state is not View view) return;
+        var laps = view.Laps?.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToList();
+        long? session = laps is null ? null : view.Session;
+        bool toOverview = session is null && _sessionId is not null;
+        if (_sessionId is not null && session is null) _tabState.Session = _sessionId;
+        if (_sessionId is null && session is not null) _overviewOffset = _scroll.VerticalOffset;
+        if (_sessionId != session) { _reference = "session"; _replay = new(); }
+        _analysisLaps = laps;
+        _sessionId = session;
+        Refresh(restoreOffset: toOverview);
+        if (!toOverview) _scroll.ScrollToTop();
+    }
+
+    private FrameworkElement Drilled(FrameworkElement view, SessionSummary session)
+    {
+        ShowCrumbs(session);
+        return view;
+    }
+
+    private async Task RefreshDrill(SessionStatsService stats, StatsStore store, int version)
+    {
+        long id = _sessionId!.Value;
+        var traces = stats.Traces;
+        if (_analysisLaps is not { } laps) { _sessionId = null; Refresh(); return; }
+        string reference = _reference;
+        var data = await Task.Run(() => traces is null ? null : LoadAnalysis(store, traces, id, laps, reference));
+        if (version != _version || !_shown) return;
+        if (data is null || data.Laps.Count == 0) { Back(); return; }
+        _reference = LapAnalysisView.Usable(data, _reference);
+        var actions = new AnalysisActions(
+            pick => { _reference = pick; Refresh(); },
+            lap =>
+            {
+                _analysisLaps = new List<int> { lap }.Concat((_analysisLaps ?? new()).Skip(1).Where(l => l != lap)).ToList();
+                _replay.Turn = -1;
+                Refresh();
+            },
+            lap =>
+            {
+                var list = (_analysisLaps ?? new()).ToList();
+                if (list.Skip(1).Contains(lap)) list.Remove(lap);
+                else
+                {
+                    list.Add(lap);
+                    while (list.Count > 1 + LapAnalysisView.MaxExtras) list.RemoveAt(1);
+                }
+                _analysisLaps = list;
+                Refresh();
+            },
+            lap => ExportLap(store, traces!, id, lap),
+            () => _ = ImportLapAsync(traces!, data.Session),
+            shared => _ = DeleteSharedAsync(traces!, shared),
+            _app.Save, Back);
+        var view = LapAnalysisView.Build(data, stats.Settings, _reference, actions, _replay, out _);
+        _content.Content = Drilled(view, data.Session);
+    }
+
+    internal static AnalysisData? LoadAnalysis(StatsStore store, TraceStore traces, long id, IReadOnlyList<int> picked, string reference = "session")
+    {
+        if (store.Session(id) is not { } session) return null;
+        var traced = traces.LapsWithTrace(id);
+        var all = store.Laps(id).Where(l => traced.Contains(l.Lap)).Select(l => (Row: l, Trace: traces.Load(id, l.Lap))).Where(x => x.Trace is not null).ToList();
+        if (all.Count == 0) return null;
+        var shown = picked.Select(p => all.FirstOrDefault(x => x.Row.Lap == p)).Where(x => x.Trace is not null).Select(x => (x.Row.Lap, x.Row.Time, x.Trace!)).ToList();
+        if (shown.Count == 0) shown = all.Take(1).Select(x => (x.Row.Lap, x.Row.Time, x.Trace!)).ToList();
+        var pool = all.Where(x => x.Row.Clean).ToList();
+        if (pool.Count == 0) pool = all;
+        var best = pool.MinBy(x => x.Row.Time);
+        var starts = new List<double>();
+        if (best.Trace is { } bt && best.Row?.Sectors is { Count: > 1 } sectors)
+        {
+            starts.Add(0);
+            double at = 0;
+            for (int k = 0; k < sectors.Count - 1; k++) { at += sectors[k]; starts.Add(bt.DistanceAtTime(at) / bt.LengthM); }
+        }
+        var optimal = starts.Count > 1 && pool.Count >= 2 ? LapTrace.Optimal(pool.Select(x => x.Trace!).ToList(), starts) : null;
+        (string, LapTrace)? trackBest = null;
+        if (traces.BestOf(session.Car, session.Track, session.Config) is { } tb && !(tb.Session == id && tb.Lap == best.Row?.Lap) && traces.Load(tb.Session, tb.Lap) is { } tbTrace)
+        {
+            string when = store.Session(tb.Session) is { } other ? Dates.Day(other.StartUtc.ToLocalTime()) : "";
+            trackBest = ($"{StatFormat.LapTime(tb.Time)}{(when.Length > 0 ? " · " + when : "")}", tbTrace);
+        }
+        var shared = traces.SharedAt(session.Track, session.Config);
+        (SharedLapInfo, LapTrace)? sharedPicked = null;
+        if (reference.StartsWith("shared:") && long.TryParse(reference[7..], out long sid) && shared.FirstOrDefault(x => x.Id == sid) is { } info && traces.LoadShared(sid) is { } lap)
+            sharedPicked = (info, lap.Trace);
+        return new AnalysisData(session, shown, best.Trace is { } t && best.Row is { } br ? (br.Lap, t) : null, trackBest, optimal, starts,
+            store.DriverOf(id), shared, sharedPicked, MapOf(store, session), all.Select(x => (x.Row.Lap, x.Row.Time, x.Row.Clean, x.Trace!)).ToList());
+    }
+
+    private static SimRacing.TrackMaps.TrackMap? MapOf(StatsStore store, SessionSummary session)
+    {
+        var (trackId, trackName) = store.TrackIdentity(session.Id);
+        try { return SimRacing.TrackMaps.TrackMapLibrary.ForSession(trackId, trackName, session.Track, session.Config).GetAwaiter().GetResult(); }
+        catch (Exception ex) { App.LogError(ex); return null; }
+    }
+
+    private void ExportLap(StatsStore store, TraceStore traces, long session, int lap)
+    {
+        if (_app.Demo) { _app.Notify("Demo mode", "Demo laps aren't saved to files.", NoticeKind.Info); return; }
+        SharedLap shared;
+        try
+        {
+            var summary = store.Session(session);
+            var trace = traces.Load(session, lap);
+            if (summary is null || trace is null) { _app.Notify("Couldn't export the lap", "Its telemetry isn't stored any more.", NoticeKind.Warning); return; }
+            var row = store.Laps(session).FirstOrDefault(l => l.Lap == lap);
+            shared = new SharedLap(store.DriverOf(session), summary.Car, summary.Track, summary.Config, row?.Sectors, summary.StartUtc, trace);
+        }
+        catch (Exception ex)
+        {
+            App.LogError(ex);
+            _app.Notify("Couldn't export the lap", ex.Message, NoticeKind.Warning);
+            return;
+        }
+        if (!Core.Services.External.Allowed("save dialog")) return;
+        var dialog = new Microsoft.Win32.SaveFileDialog { Title = "Export lap", Filter = LapFile.Filter, FileName = LapFile.FileName(shared), DefaultExt = LapFile.Extension, AddExtension = true };
+        if (dialog.ShowDialog(_window) != true) return;
+        try
+        {
+            using (var file = File.Create(dialog.FileName)) LapFile.Write(file, shared);
+            _app.Notify("Lap exported", Path.GetFileName(dialog.FileName), NoticeKind.Success);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _app.Notify("Couldn't export the lap", ex.Message, NoticeKind.Error, important: true);
+        }
+    }
+
+    private async Task ImportLapAsync(TraceStore traces, SessionSummary session)
+    {
+        if (!Core.Services.External.Allowed("open dialog")) return;
+        var dialog = new Microsoft.Win32.OpenFileDialog { Title = "Import lap", Filter = LapFile.Filter + "|All files (*.*)|*.*", CheckFileExists = true };
+        if (dialog.ShowDialog(_window) != true) return;
+        string path = dialog.FileName;
+        SharedLap lap;
+        try
+        {
+            lap = await Task.Run(() =>
+            {
+                using var file = File.OpenRead(path);
+                return LapFile.Read(file);
+            });
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+        {
+            _app.Notify("Couldn't import the lap", ex.Message, NoticeKind.Error, important: true);
+            return;
+        }
+        if (!string.Equals(lap.Track, session.Track, StringComparison.OrdinalIgnoreCase) || !string.Equals(lap.Config, session.Config, StringComparison.OrdinalIgnoreCase))
+        {
+            string where = StatFormat.TrackAndConfig(lap.Track, lap.Config);
+            _app.Notify("Different track", $"That lap is from {where}. Open a session there to compare against it.", NoticeKind.Warning, important: true);
+            return;
+        }
+        long sid = await Task.Run(() => traces.AddShared(lap, DateTime.UtcNow));
+        _reference = "shared:" + sid;
+        _app.Notify("Lap imported", LapAnalysisView.SharedLabel(new SharedLapInfo(sid, lap.Driver, lap.Car, lap.Track, lap.Config, lap.LapTime, lap.RecordedUtc), session.Car) + " is the reference now.", NoticeKind.Success);
+        Refresh();
+    }
+
+    private async Task DeleteSharedAsync(TraceStore traces, long id)
+    {
+        if (!await _window.Confirm("Remove this imported lap?", "It's taken out of every comparison. The file you imported it from stays.", "Remove", danger: true)) return;
+        await Task.Run(() => traces.DeleteShared(id));
+        _reference = "session";
+        Refresh();
+    }
+
+    private async void Refresh(bool restoreOffset = false)
+    {
+        try { await RefreshCore(restoreOffset); }
+        catch (Exception ex)
+        {
+            App.LogError(ex);
+            if (_shown) _content.Content = Ui.DangerBanner("Stats unavailable", ex.Message);
+        }
+    }
+
+    private string _built = "";
+    private TelemetryFilesCard? _telemetry;
+
+    private string Inputs(SessionStatsService stats) =>
+        $"{stats.Generation}|{stats.Store is null}|{stats.Problem}|{string.Join(",", stats.Leagues ?? Array.Empty<int>())}|{DateTime.UtcNow.Ticks / TimeSpan.TicksPerHour}|"
+        + System.Text.Json.JsonSerializer.Serialize(stats.Settings, Config.ConfigStore.JsonOptions);
+
+    private async Task RefreshCore(bool restoreOffset)
+    {
+        _built = "";
+        if (!_shown || Stats is not { } stats) return;
+        string inputs = Inputs(stats);
+        int version = ++_version;
+        _progress.Content = StatsUi.Progress(stats);
+        if (stats.Problem is { } problem) { _content.Content = Ui.DangerBanner("Stats unavailable", problem); return; }
+        var (name, number) = stats.Driver();
+        _driver.Text = name ?? "";
+        _number.Text = number is null ? "" : "#" + number;
+        _numberPlate.Visibility = number is null ? Visibility.Collapsed : Visibility.Visible;
+        if (_sessionId is null || _crumbs.Visibility != Visibility.Visible) ShowCrumbs(null);
+        if (stats.Store is not { } store || store.Empty)
+        {
+            _content.Content = new Tile { Style = Ui.Res<Style>("Card"), Child = Ui.Text(StatsSessionsNote(stats), "Muted") };
+            return;
+        }
+        if (_sessionId is not null)
+        {
+            await RefreshDrill(stats, store, version);
+            if (version == _version && _shown) _built = inputs;
+            return;
+        }
+        var q = stats.Query();
+        var range = stats.Range;
+        var results = await stats.EvaluateAsync(stats.Available, q);
+        var charts = await Task.Run(() => StatsCharts.Read(store, q, range));
+        var traces = stats.Traces;
+        string driver = name ?? "";
+        var (sessions, traced, races) = await Task.Run(() =>
+        {
+            var list = store.Sessions(q.From, q.To);
+            return (list, traces?.SessionsWithTraces(list.Select(s => s.Id)) ?? new HashSet<long>(), RaceInfo.Read(store, driver, list.Select(s => s.Id)));
+        });
+        await Motion.PageSettled(Dispatcher);
+        if (version != _version || !_shown || _sessionId is not null) return;
+
+        var page = new StackPanel();
+        if (stats.Leagues is { Count: 0 }) page.Children.Add(LeagueNote(store));
+        _telemetry = null;
+        if (charts.Sessions == 0)
+        {
+            page.Children.Add(new Tile { Style = Ui.Res<Style>("Card"), Child = Ui.EmptyState("I.Stats", "No sessions in this period", "Pick a longer period at the top right to see the rest.") });
+            _content.Content = page;
+            _built = inputs;
+            return;
+        }
+        string tab = StatsTabs.Normalize(stats.Settings.Tab);
+        if (_tabStrip is not null) Ui.SetSegment(_tabStrip, Array.FindIndex(StatsTabs.All, t => t.Id == tab));
+        var data = new StatsTabData(stats, store, q, range, results, charts, sessions, traced, races);
+        page.Children.Add(StatsTabs.Build(tab, data, this));
+        if (_content.Content is null)
+        {
+            _content.Content = page;
+            Motion.FadeIn(page);
+        }
+        else Dissolve.Swap(_content, page);
+        _built = inputs;
+        if (restoreOffset)
+        {
+            double offset = _overviewOffset;
+            await Dispatcher.InvokeAsync(() => _scroll.ScrollToVerticalOffset(offset), System.Windows.Threading.DispatcherPriority.Loaded);
+        }
+    }
+
+    private void Refresh() => Refresh(false);
+
+    private IEnumerable<(string Name, Func<Task> Enter)> LapStates()
+    {
+        yield return ("sessions", async () =>
+        {
+            if (Stats is { } stats) stats.Settings.Range = "all";
+            _sessionId = null;
+            Refresh();
+            await Task.Delay(500);
+            if (Ui.FindAnchor(this, "stats.sessions") is { } card) card.BringIntoView();
+            await Task.Delay(300);
+        });
+        long? Traced() => Stats?.Store?.Sessions(0, long.MaxValue).FirstOrDefault(s => Stats.Traces?.Has(s.Id) == true)?.Id;
+        yield return ("analysis", async () =>
+        {
+            if (Traced() is { } id && Stats?.Traces?.LapsWithTrace(id).OrderBy(l => l).Take(3).ToList() is { Count: > 0 } laps) Open(id, laps);
+            await Task.Delay(700);
+        });
+        async Task Tab(int tab, int delay = 600)
+        {
+            _replay.Tab = tab;
+            Refresh();
+            await Task.Delay(delay);
+        }
+        yield return ("analysis-corners", () => Tab(1));
+        yield return ("analysis-consistency", () => Tab(2));
+        yield return ("analysis-whole", () => Tab(3));
+        yield return ("analysis-coach-turn", async () =>
+        {
+            _replay.Turn = 0;
+            await Tab(0);
+        });
+        yield return ("analysis-coach-bottom", async () =>
+        {
+            _scroll.ScrollToVerticalOffset(_scroll.ScrollableHeight);
+            await Task.Delay(400);
+        });
+        yield return ("analysis-one-lap", async () =>
+        {
+            if (Traced() is { } id && Stats?.Traces?.LapsWithTrace(id).OrderBy(l => l).FirstOrDefault() is { } lap and > 0)
+            {
+                _replay.Tab = 0;
+                _replay.Turn = -1;
+                Open(id, new List<int> { lap });
+                _reference = "lap:" + lap;
+                Refresh();
+            }
+            await Task.Delay(700);
+        });
+        yield return ("analysis-one-lap-replay", async () =>
+        {
+            await Tab(LapAnalysisView.ReplayTab, 700);
+            FindChild<LapReplayView>(this)?.BringIntoView();
+            await Task.Delay(400);
+        });
+        yield return ("analysis-again", async () =>
+        {
+            if (Traced() is { } id && Stats?.Traces?.LapsWithTrace(id).OrderBy(l => l).Take(3).ToList() is { Count: > 0 } laps) { _reference = "session"; _replay.Tab = 3; Open(id, laps); }
+            await Task.Delay(700);
+        });
+        yield return ("analysis-zoomed", async () =>
+        {
+            if (FindState() is { } s) { s.Zoom(s.Length * 0.32, s.Length * 0.45); s.SetCursor(s.Length * 0.38); }
+            await Task.Delay(400);
+        });
+        yield return ("analysis-speed", async () =>
+        {
+            if (FindState() is { } s) { s.MapColors = MapColors.Speed; s.ResetZoom(); s.RaiseCursor(); }
+            await Task.Delay(400);
+        });
+        yield return ("analysis-replay", async () =>
+        {
+            if (Stats is { } stats)
+            {
+                stats.Settings.ReplayZoom = 0.8;
+                if (stats.Traces?.SharedAt("Circuit de Spa-Francorchamps", "Grand Prix Pits").FirstOrDefault() is { } rival) _reference = "shared:" + rival.Id;
+            }
+            _replay = new ReplayMemory { Distance = 2350, Tab = LapAnalysisView.ReplayTab };
+            Refresh();
+            await Task.Delay(800);
+            FindChild<LapReplayView>(this)?.BringIntoView();
+            await Task.Delay(300);
+        });
+        async Task Replay(string sync, double zoom, double distance)
+        {
+            if (Stats is { } stats) { stats.Settings.ReplaySync = sync; stats.Settings.ReplayZoom = zoom; }
+            _replay.Distance = distance;
+            _replay.Tab = LapAnalysisView.ReplayTab;
+            Refresh();
+            await Task.Delay(700);
+            FindChild<LapReplayView>(this)?.BringIntoView();
+            await Task.Delay(200);
+        }
+        yield return ("analysis-replay-time", () => Replay("time", 0.62, 4300));
+        yield return ("analysis-replay-whole", () => Replay("distance", 0, 1200));
+        yield return ("analysis-replay-playing", async () =>
+        {
+            await Replay("distance", 0.8, 2350);
+            if (FindChild<LapReplayView>(this) is not { } view) return;
+            view.Play();
+            await Task.Delay(1500);
+            view.Pause();
+            await Task.Delay(200);
+        });
+        yield return ("analysis-replay-closed", () =>
+        {
+            if (Stats is { } stats) stats.Settings.ReplaySync = "distance";
+            _reference = "session";
+            Refresh();
+            return Task.Delay(300);
+        });
+        yield return ("traces-settings", async () =>
+        {
+            _sessionId = null;
+            _analysisLaps = null;
+            Refresh();
+            await Task.Delay(600);
+            if (Ui.FindAnchor(this, "stats.traces") is Button gear) { gear.BringIntoView(); await Task.Delay(200); gear.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); }
+            await Task.Delay(500);
+        });
+        yield return ("traces-shrink", async () =>
+        {
+            TraceSettings.PickLapsPerSession("1");
+            await Task.Delay(800);
+        });
+        yield return ("traces-shrink-cancelled", async () =>
+        {
+            _window.CloseModal(false);
+            await Task.Delay(300);
+        });
+        yield return ("traces-closed", () =>
+        {
+            TraceSettings.CloseOpen();
+            if (Stats is { } stats) stats.Settings.Range = "season";
+            Refresh();
+            return Task.Delay(300);
+        });
+    }
+
+    private AnalysisState? FindState() => FindChild<TraceChart>(this) is { } chart ? chart.State : null;
+
+    private static T? FindChild<T>(DependencyObject root, Func<T, bool>? match = null) where T : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T found && (match is null || match(found))) return found;
+            if (FindChild(child, match) is { } deeper) return deeper;
+        }
+        return null;
+    }
+
+    private static string StatsSessionsNote(SessionStatsService stats) =>
+        stats.Importing is not null ? "Your telemetry files are being read: sessions show up here as they're done."
+            : "No sessions yet: drive in iRacing and they show up here.";
+
+    private static FrameworkElement LeagueNote(StatsStore store)
+    {
+        var seen = store.LeaguesSeen();
+        string detail = "League figures count sessions by iRacing league id: add yours in your league's settings."
+            + (seen.Count > 0 ? " League ids in your sessions: " + string.Join(", ", seen.Take(5).Select(l => $"{l.Id} ({l.Sessions})")) + "." : "");
+        var note = Ui.Notice("Accent", "I.Flag", "Which league is yours?", detail);
+        note.Margin = new Thickness(0, 0, 0, Ui.PanelSpacing);
+        return note;
+    }
+
+    public IEnumerable<(string Name, Func<Task> Enter)> ScreenshotStates()
+    {
+        foreach (var state in LapStates()) yield return state;
+        yield return ("race-events", () => ScreenshotRunner.Folder is { } folder ? Views.RaceEvents.RaceEventsWindow.ShootAsync(_app, folder, "race-events") : Task.CompletedTask);
+        foreach (var range in new[] { "week", "month", "all" })
+        {
+            var r = range;
+            yield return ("range-" + r, () =>
+            {
+                if (Stats is { } stats) { stats.Settings.Range = r; BuildTabBar(stats); Refresh(); }
+                return Task.Delay(400);
+            });
+        }
+        foreach (var (id, _) in StatsTabs.All)
+        {
+            string tab = id;
+            yield return ("tab-" + tab, async () =>
+            {
+                ((IStatsHost)this).ShowTab(tab);
+                await Task.Delay(900);
+            });
+        }
+        yield return ("tab-sessions-race", async () =>
+        {
+            if (Stats?.Store?.Sessions(0, long.MaxValue).FirstOrDefault(s => s.Type == "Race" && s.Laps > 18) is { } race) _tabState.Session = race.Id;
+            _tabState.SessionTab = "Overview";
+            ((IStatsHost)this).ShowTab("sessions");
+            Refresh();
+            await Task.Delay(900);
+        });
+        foreach (var sub in new[] { "Race events" })
+        {
+            string tab = sub;
+            yield return ("tab-sessions-" + tab.Replace(' ', '-').ToLowerInvariant(), async () =>
+            {
+                var all = Stats?.Store?.Sessions(0, long.MaxValue) ?? new();
+                var pick = tab != "Corners" ? all.FirstOrDefault(s => s.Type == "Race" && s.Laps > 18) : all.FirstOrDefault(s => Stats?.Traces?.LapsWithTrace(s.Id).Count > 1);
+                if (pick is not null) _tabState.Session = pick.Id;
+                _tabState.SessionTab = tab;
+                ((IStatsHost)this).ShowTab("sessions");
+                Refresh();
+                await Task.Delay(1500);
+            });
+        }
+        yield return ("tab-sessions-laps", async () =>
+        {
+            _tabState.SessionTab = "Lap by lap";
+            ((IStatsHost)this).ShowTab("sessions");
+            Refresh();
+            await Task.Delay(900);
+        });
+        yield return ("tab-cars-by-track", async () =>
+        {
+            _tabState.PairGroup = "track";
+            _tabState.PairSort = "az";
+            ((IStatsHost)this).ShowTab("cars");
+            Refresh();
+            await Task.Delay(900);
+        });
+        yield return ("telemetry", async () =>
+        {
+            _tabState.SessionTab = "Overview";
+            _tabState.PairGroup = "car";
+            _tabState.PairSort = "driven";
+            ((IStatsHost)this).ShowTab("sessions");
+            await Task.Delay(500);
+            if (Stats is { } stats) _ = OpenTelemetryAsync(stats);
+            await Task.Delay(900);
+        });
+        yield return ("telemetry-closed", () =>
+        {
+            _window.CloseModal(false);
+            return Task.Delay(300);
+        });
+        yield return ("imperial", () =>
+        {
+            if (Stats is { } stats) { stats.Settings.Range = "season"; stats.Settings.Imperial = true; Refresh(); }
+            return Task.Delay(400);
+        });
+        yield return ("metric", () =>
+        {
+            if (Stats is { } stats) { stats.Settings.Imperial = false; Refresh(); }
+            return Task.Delay(400);
+        });
+        yield return ("race-events-keybinds", () => ScreenshotRunner.Folder is { } folder ? Views.RaceEvents.RaceEventsWindow.ShootKeybindsAsync(_app, folder) : Task.CompletedTask);
+    }
+}
+
+internal static class StatsUi
+{
+    public static string RangeName(StatRange range) => range switch
+    {
+        StatRange.Week => "this week", StatRange.Month => "this month", StatRange.Season => "this season", _ => "all time",
+    };
+
+    internal static string? TipOf(StatDef def, StatResult result, bool full)
+    {
+        var tip = def.Help;
+        if (def.LiveOnly) tip = (tip is null ? "" : tip + ". ") + "Live sessions only";
+        if (result.NoData) tip = (tip is null ? "" : tip + ". ") + "Nothing recorded for this in the range";
+        if (full) tip = string.Join("\n", new[] { result.NoData ? null : result.Value, result.Detail, tip }.Where(x => !string.IsNullOrEmpty(x)));
+        return string.IsNullOrEmpty(tip) ? null : tip;
+    }
+
+    internal static (string Soft, string Deep) Hue(string name) => name switch
+    {
+        "Gold" => ("Tool1Soft", "Tool1Deep"), "Slate" => ("Tool2Soft", "Tool2Deep"), "Plum" => ("Tool3Soft", "Tool3Deep"),
+        "Coral" => ("Tool4Soft", "Tool4Deep"), "Sage" => ("Tool5Soft", "Tool5Deep"), "Orange" => ("Tool6Soft", "Tool6Deep"),
+        "Cyan" => ("Tool7Soft", "Tool7Deep"), _ => Hues.Accent,
+    };
+
+    internal readonly record struct Tone(string Soft, string Deep, string? Icon, bool Fill);
+
+    internal static Tone? ToneOf(StatDef def, StatResult result)
+    {
+        if (result.NoData) return null;
+        var (goldSoft, goldDeep) = Hue("Gold");
+        var (sageSoft, sageDeep) = Hue("Sage");
+        var (coralSoft, coralDeep) = Hue("Coral");
+        bool some = result.Value != "0";
+        return def.Id switch
+        {
+            "race.wins" or "race.podiums" or "race.top5" when some => new Tone(goldSoft, goldDeep, "I.Trophy", true),
+            "inc.zero" when some => new Tone(sageSoft, sageDeep, "I.Check", true),
+            "race.gained" or "race.irating" or "race.sr" when result.Value.StartsWith('+') => new Tone(sageSoft, sageDeep, null, false),
+            "race.gained" or "race.irating" or "race.sr" when result.Value.StartsWith('−') => new Tone(coralSoft, coralDeep, null, false),
+            _ => null,
+        };
+    }
+
+    public static FrameworkElement? Progress(SessionStatsService stats)
+    {
+        if (stats.Importing is not { } p || p.Total == 0) return null;
+        var stack = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+        stack.Children.Add(Ui.Text($"Reading telemetry files · {p.Done} / {p.Total}", "Caption"));
+        stack.Children.Add(new Meter { Value = (double)p.Done / p.Total, Fill = Ui.Res<Brush>("Accent"), Margin = new Thickness(0, 3, 0, 0) });
+        return stack;
+    }
+}
+
+internal static class StatsSections
+{
+    internal static Tile Performance(StatsCharts.ComboCharts charts, SessionStatsService service, Action changed) =>
+        Section("Performance", null, null, Stack(
+            charts.Report is { } report ? StatsReport.Card(report, service, changed) : null,
+            StatsLayout.Pair(
+                Chart("Personal best progression", "Your best clean lap in this car and track, session by session", charts.Timeline.Count switch
+                {
+                    0 => Empty("No clean laps for this pair yet."),
+                    1 => Empty($"One best so far: {StatFormat.LapTime(charts.Timeline[0].Lap)} on {Dates.Day(charts.Timeline[0].When.ToLocalTime())}. The line starts once you beat it."),
+                    _ => StatsCharts.Progression(charts.Timeline),
+                }),
+                Chart("Lap consistency", "Clean laps per session: the box holds the middle half, the line runs from the fastest lap to the 90th percentile, the tick is the median",
+                    charts.Consistency.Count == 0 ? Empty("No session with 3 or more clean laps in this pair yet.") : StatsCharts.Consistency(charts.Consistency)), 1050, gap: 26)!));
+
+    private static string? Count((StatDef Def, StatResult Result)? stat, string noun) =>
+        stat is { Result: { NoData: false } r } ? $"{r.Value} {noun}{(r.Value == "1" ? "" : "s")}" : null;
+
+    internal static FrameworkElement Column(string title, params FrameworkElement?[] parts)
+    {
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock { Text = title, Style = Ui.Res<Style>("Eyebrow"), FontSize = 13.5, Margin = new Thickness(0, 0, 0, 6) });
+        foreach (var part in parts.OfType<FrameworkElement>())
+        {
+            if (stack.Children.Count > 1) part.Margin = new Thickness(0, 20, 0, 0);
+            stack.Children.Add(part);
+        }
+        return stack;
+    }
+
+    internal static FrameworkElement Empty(string text) => new TextBlock { Text = text, Style = Ui.Res<Style>("Caption"), Margin = new Thickness(0, 3, 0, 0) };
+
+    internal static FrameworkElement Reading(string text) => new StackPanel { Children = { Shimmer.Bars(), Empty(text) } };
+
+    internal static Tile Section(string title, string? note, FrameworkElement? tools, FrameworkElement body)
+    {
+        var left = new StackPanel { Orientation = Orientation.Horizontal };
+        var text = Ui.Text(title, "H2");
+        text.VerticalAlignment = VerticalAlignment.Center;
+        left.Children.Add(text);
+        if (note is not null)
+            left.Children.Add(new TextBlock { Text = note, Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(13, 0, 0, 0) });
+        FrameworkElement head = left;
+        if (tools is not null)
+        {
+            tools.Margin = new Thickness(0);
+            head = Ui.SplitRow(left, tools, stackLeft: true);
+        }
+        body.Margin = new Thickness(0, 15, 0, 0);
+        return new Tile { Style = Ui.Res<Style>("Card"), Padding = new Thickness(19, 16, 19, 19), Child = new StackPanel { Children = { head, body } } };
+    }
+
+    internal static StackPanel Stack(params FrameworkElement?[] parts)
+    {
+        var stack = new StackPanel();
+        foreach (var part in parts.OfType<FrameworkElement>())
+        {
+            if (stack.Children.Count > 0)
+            {
+                var rule = Hairline.Rule(new Border { Margin = new Thickness(0, 18, 0, 16) });
+                rule.SetResourceReference(Border.BackgroundProperty, "Line");
+                stack.Children.Add(rule);
+            }
+            stack.Children.Add(part);
+        }
+        return stack;
+    }
+
+    internal static StackPanel Chart(string title, string? caption, FrameworkElement content)
+    {
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock { Text = title, Style = Ui.Res<Style>("H3") });
+        if (caption is not null) stack.Children.Add(new TextBlock { Text = caption, Style = Ui.Res<Style>("Caption"), Margin = new Thickness(0, 2, 0, 0) });
+        content.Margin = new Thickness(0, 10, 0, 0);
+        stack.Children.Add(content);
+        return stack;
+    }
+
+    internal static FrameworkElement? Metrics(IEnumerable<(StatDef Def, StatResult Result)> stats, double size = 18, bool centred = false)
+    {
+        var grid = new StatGrid { MinTileWidth = 134, Gap = 0, RowGap = 13, CentreLastRow = centred };
+        foreach (var (def, result) in stats)
+        {
+            var element = Metric(def, result, size, centred: centred);
+            if (def.Kind == StatKind.Text && !result.NoData && result.Value.Length > 10) StatGrid.SetSpan(element, 2);
+            grid.Children.Add(element);
+        }
+        return grid.Children.Count == 0 ? null : grid;
+    }
+
+    private static FrameworkElement Metric(StatDef def, StatResult result, double size, string? hue = null, bool centred = false)
+    {
+        var tone = StatsUi.ToneOf(def, result);
+        bool name = def.Kind == StatKind.Text && !result.NoData && result.Value.Length > 10;
+        var value = new TextBlock { Text = result.NoData ? "No data" : result.Value, Style = Ui.Res<Style>("BigValue"), FontSize = size * 1.25, TextWrapping = TextWrapping.Wrap,
+            FontWeight = FontWeights.ExtraBold };
+        value.SetResourceReference(TextBlock.FontFamilyProperty, "RaceFont");
+        if (result.NoData)
+        {
+            value.FontSize = 12;
+            value.FontWeight = FontWeights.SemiBold;
+            value.ClearValue(TextBlock.FontFamilyProperty);
+            value.SetResourceReference(TextBlock.ForegroundProperty, "TextFaint");
+        }
+        else
+        {
+            if (name) { value.FontSize = 15.5; value.FontWeight = FontWeights.Bold; value.MaxHeight = 15.5 * 2.8; value.TextTrimming = TextTrimming.CharacterEllipsis; TextFit.TipWhenTrimmed(value); }
+            if (tone is { } t) value.SetResourceReference(TextBlock.ForegroundProperty, t.Deep);
+            else if (hue is not null) value.SetResourceReference(TextBlock.ForegroundProperty, hue);
+        }
+        var label = new DockPanel { Margin = new Thickness(0, 2, 0, 0) };
+        if (tone is { Icon: { } icon } mark)
+        {
+            var glyph = new Icon { Data = Ui.Res<Geometry>(icon), Width = 11, Height = 11, Margin = new Thickness(0, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center };
+            glyph.SetResourceReference(Control.ForegroundProperty, mark.Deep);
+            label.Children.Add(glyph);
+        }
+        label.Children.Add(TextFit.TipWhenTrimmed(new TextBlock { Text = def.Label, Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis }));
+        TextBlock shown = value;
+        if (!result.NoData && !name)
+        {
+            var figure = RaceParts.LiveFigure(result.Value, size * 1.25, tone?.Deep ?? hue ?? "Heading");
+            figure.HorizontalAlignment = HorizontalAlignment.Left;
+            shown = figure;
+        }
+        var figureRow = new DockPanel { LastChildFill = true };
+        if (!centred) figureRow.Children.Add(RaceParts.FigureMark(shown, 3, result.NoData ? "Line" : tone?.Deep ?? hue ?? "Place4", 8));
+        figureRow.Children.Add(shown);
+        var stack = new StackPanel { Children = { figureRow, label } };
+        label.Margin = new Thickness(11, 2, 0, 0);
+        if (result.Detail is { Length: > 0 } detail && !result.NoData)
+        {
+            var line = TextFit.TipWhenTrimmed(new TextBlock { Text = detail, Style = Ui.Res<Style>("Caption"), Margin = new Thickness(11, 2, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis });
+            line.SetResourceReference(TextBlock.ForegroundProperty, "TextFaint");
+            stack.Children.Add(line);
+        }
+        if (centred)
+        {
+            stack.HorizontalAlignment = HorizontalAlignment.Center;
+            foreach (FrameworkElement part in stack.Children) part.HorizontalAlignment = HorizontalAlignment.Center;
+            label.Margin = new Thickness(0, 2, 0, 0);
+            if (stack.Children.Count > 2) ((FrameworkElement)stack.Children[2]).Margin = new Thickness(0, 2, 0, 0);
+            return new Border { Padding = new Thickness(10, 2, 10, 2), Child = stack, ToolTip = StatsUi.TipOf(def, result, full: name), Background = Brushes.Transparent };
+        }
+        var cell = Hairline.Frame(new Border { Padding = new Thickness(11, 2, 10, 2), Child = stack, ToolTip = StatsUi.TipOf(def, result, full: name) }, Sides.Left);
+        cell.SetResourceReference(Border.BorderBrushProperty, "Line");
+        return cell;
+    }
+}
+
+internal static class StatsLayout
+{
+    public static FrameworkElement? Pair(FrameworkElement? first, FrameworkElement? second, double sideBySide, double a = 1, double b = 1, double gap = 19, bool center = false)
+    {
+        if (first is null) return second;
+        if (second is null) return first;
+        return new PairPanel { Threshold = sideBySide, A = a, B = b, Gap = gap, Center = center, Children = { first, second } };
+    }
+
+    private sealed class PairPanel : Panel
+    {
+        public double Threshold, A = 1, B = 1, Gap = 19;
+        public bool Center;
+
+        private bool Side(double width) => double.IsInfinity(width) || width >= Threshold;
+
+        private (double First, double Second) Widths(double width) => ((width - Gap) * A / (A + B), (width - Gap) * B / (A + B));
+
+        protected override Size MeasureOverride(Size available)
+        {
+            var (first, second) = (InternalChildren[0], InternalChildren[1]);
+            if (Side(available.Width))
+            {
+                var (w1, w2) = double.IsInfinity(available.Width) ? (double.PositiveInfinity, double.PositiveInfinity) : Widths(available.Width);
+                first.Measure(new Size(w1, double.PositiveInfinity));
+                second.Measure(new Size(w2, double.PositiveInfinity));
+                return new Size(double.IsInfinity(available.Width) ? first.DesiredSize.Width + Gap + second.DesiredSize.Width : available.Width,
+                    Math.Max(first.DesiredSize.Height, second.DesiredSize.Height));
+            }
+            first.Measure(new Size(available.Width, double.PositiveInfinity));
+            second.Measure(new Size(available.Width, double.PositiveInfinity));
+            return new Size(available.Width, first.DesiredSize.Height + Gap + second.DesiredSize.Height);
+        }
+
+        protected override Size ArrangeOverride(Size final)
+        {
+            var (first, second) = (InternalChildren[0], InternalChildren[1]);
+            if (Side(final.Width))
+            {
+                var (w1, w2) = Widths(final.Width);
+                double Top(UIElement e) => Center ? (final.Height - e.DesiredSize.Height) / 2 : 0;
+                first.Arrange(new Rect(0, Top(first), w1, first.DesiredSize.Height));
+                second.Arrange(new Rect(w1 + Gap, Top(second), w2, second.DesiredSize.Height));
+            }
+            else
+            {
+                first.Arrange(new Rect(0, 0, final.Width, first.DesiredSize.Height));
+                second.Arrange(new Rect(0, first.DesiredSize.Height + Gap, final.Width, second.DesiredSize.Height));
+            }
+            return final;
+        }
+    }
+}
+
+internal sealed class StatGrid : Panel
+{
+    public static readonly DependencyProperty SpanProperty = DependencyProperty.RegisterAttached("Span", typeof(int), typeof(StatGrid),
+        new FrameworkPropertyMetadata(1, FrameworkPropertyMetadataOptions.AffectsParentMeasure));
+
+    public static void SetSpan(UIElement element, int span) => element.SetValue(SpanProperty, span);
+    public static int GetSpan(UIElement element) => (int)element.GetValue(SpanProperty);
+
+    public double MinTileWidth { get; init; } = 128;
+    public double Gap { get; init; } = 8;
+    public double? RowGap { get; init; }
+    public int Columns { get; init; } = int.MaxValue;
+    public bool FillLastRow { get; init; }
+    public bool CentreLastRow { get; init; }
+
+    private readonly List<(UIElement Child, int Row, int Col, int Span)> _places = new();
+    private readonly List<double> _rows = new();
+    private double _measuredWidth = double.NaN;
+
+    private double Between => RowGap ?? Gap;
+
+    private int ColumnsFor(double width)
+    {
+        int most = Math.Clamp((int)((width + Gap) / (MinTileWidth + Gap)), 1, Columns);
+        var spans = InternalChildren.OfType<UIElement>().Where(c => c.Visibility != Visibility.Collapsed).Select(c => Math.Clamp(GetSpan(c), 1, most)).ToList();
+        int units = spans.Sum();
+        if (units == 0 || spans.Max() > 1 && spans.Min() == 1) return most;
+        int rows = (int)Math.Ceiling(units / (double)most);
+        int even = (int)Math.Ceiling(units / (double)rows);
+        return even % spans[0] == 0 ? even : most;
+    }
+
+    private double CellWidth(double width, int columns) => Math.Max(0, (width - Gap * (columns - 1)) / columns);
+
+    private void Place(double width, bool measure)
+    {
+        int columns = ColumnsFor(width);
+        double cell = CellWidth(width, columns);
+        _places.Clear();
+        _rows.Clear();
+        int row = 0, col = 0;
+        foreach (UIElement child in InternalChildren)
+        {
+            if (child.Visibility == Visibility.Collapsed) continue;
+            int span = Math.Clamp(GetSpan(child), 1, columns);
+            if (col + span > columns) { row++; col = 0; }
+            if (measure) child.Measure(new Size(cell * span + Gap * (span - 1), double.PositiveInfinity));
+            if (_rows.Count <= row) _rows.Add(0);
+            _rows[row] = Math.Max(_rows[row], child.DesiredSize.Height);
+            _places.Add((child, row, col, span));
+            col += span;
+        }
+        if (FillLastRow && row > 0 && col < columns && _places.Count > 0)
+        {
+            var (last, lastRow, lastCol, lastSpan) = _places[^1];
+            int wide = lastSpan + columns - col;
+            if (measure) last.Measure(new Size(cell * wide + Gap * (wide - 1), double.PositiveInfinity));
+            _rows[lastRow] = Math.Max(_rows[lastRow], last.DesiredSize.Height);
+            _places[^1] = (last, lastRow, lastCol, wide);
+        }
+    }
+
+    protected override Size MeasureOverride(Size available)
+    {
+        double width = double.IsInfinity(available.Width) ? Math.Max(1, InternalChildren.Count) * (MinTileWidth + Gap) - Gap : available.Width;
+        _measuredWidth = width;
+        Place(width, measure: true);
+        return new Size(width, _rows.Sum() + Between * Math.Max(0, _rows.Count - 1));
+    }
+
+    protected override Size ArrangeOverride(Size final)
+    {
+        if (Math.Abs(final.Width - _measuredWidth) > 0.5) Place(final.Width, measure: false);
+        int columns = ColumnsFor(final.Width);
+        double cell = CellWidth(final.Width, columns);
+        var tops = new double[_rows.Count];
+        for (int r = 1; r < tops.Length; r++) tops[r] = tops[r - 1] + _rows[r - 1] + Between;
+        int lastRow = _rows.Count - 1;
+        double lastShift = 0;
+        if (CentreLastRow && lastRow > 0)
+        {
+            int used = 0;
+            foreach (var place in _places) if (place.Row == lastRow) used += place.Span;
+            lastShift = Math.Max(0, columns - used) * (cell + Gap) / 2;
+        }
+        foreach (var (child, row, col, span) in _places)
+            child.Arrange(new Rect(col * (cell + Gap) + (row == lastRow ? lastShift : 0), tops[row], cell * span + Gap * (span - 1), _rows[row]));
+        return final;
+    }
+}
+
+internal static class StatsCharts
+{
+    internal sealed record PersonalBest(string Key, string Car, string Track, string Config, double Best, DateTime When, long Laps, bool InRange)
+    {
+        public long Latest { get; init; }
+        public int? TrackId { get; init; }
+        public string TrackName { get; init; } = "";
+    }
+
+    internal sealed record Ranking(string Label, double Seconds, long Laps)
+    {
+        public int? TrackId { get; init; }
+        public string TrackName { get; init; } = "";
+        public string Config { get; init; } = "";
+    }
+
+    internal sealed record TopPair(string Car, string Track, double Seconds, long Laps);
+
+    internal sealed record SessionSpread(DateTime When, int Laps, double Best, double Q1, double Median, double Q3, double P90, double StdDev)
+    {
+        public string Type { get; init; } = "";
+    }
+
+    internal sealed record TrendBin(string Label, string Tip, double Seconds, int Sessions);
+
+    internal sealed record TrendData(string Title, string Unit, List<TrendBin> Bins);
+
+    internal sealed record Data(int Sessions, double[,] Heatmap, int[,] HeatmapDays, List<Ranking> Cars, List<Ranking> Tracks,
+        List<(string Type, double Seconds)> SessionTypes, TrendData Trend,
+        List<PersonalBest> Bests, (DateTime When, double Lap)? HeroFirst,
+        Racecraft? Races = null, TopPair? Pair = null, long CleanLaps = 0, long ScoredLaps = 0);
+
+    internal sealed record ComboCharts(List<(DateTime When, double Lap)> Timeline, List<SessionSpread> Consistency, ComboReport? Report);
+
+    internal static List<(DateTime When, double Lap)> SessionBests(SqliteDb db, string car, string track, string config) => db.Query("""
+        SELECT s.start_utc, MIN(l.time) FROM laps l JOIN sessions s ON s.id = l.session_id
+        WHERE l.clean = 1 AND s.car = ?1 AND s.track = ?2 AND s.track_config = ?3 GROUP BY s.id ORDER BY s.start_utc, s.id
+        """, car, track, config).Select(r => (StatsStore.FromUnix((long)r[0]!), Convert.ToDouble(r[1]))).ToList();
+
+    public static ComboCharts ReadCombo(StatsStore store, string car, string track, string config, int? trackId, string trackName)
+    {
+        var db = store.Db;
+        var timeline = new List<(DateTime, double)>();
+        double best = double.MaxValue;
+        foreach (var (when, lap) in SessionBests(db, car, track, config))
+        {
+            if (lap >= best) continue;
+            best = lap;
+            timeline.Add((when, lap));
+        }
+        var spreads = new List<SessionSpread>();
+        var laps = db.Query("""
+            SELECT s.id, s.start_utc, l.time, s.session_type FROM laps l JOIN sessions s ON s.id = l.session_id
+            WHERE l.clean = 1 AND s.car = ?1 AND s.track = ?2 AND s.track_config = ?3 ORDER BY s.start_utc, s.id
+            """, car, track, config);
+        foreach (var session in laps.GroupBy(r => (long)r[0]!))
+        {
+            var times = session.Select(r => Convert.ToDouble(r[2])).OrderBy(t => t).ToList();
+            if (times.Count < 3) continue;
+            spreads.Add(new SessionSpread(StatsStore.FromUnix((long)session.First()[1]!), times.Count, times[0], Quantile(times, 0.25), Quantile(times, 0.5),
+                Quantile(times, 0.75), Quantile(times, 0.9), StatRegistry.StdDev(times)) { Type = (string)(session.First()[3] ?? "") });
+        }
+        if (spreads.Count > 24) spreads = spreads.Skip(spreads.Count - 24).ToList();
+        return new ComboCharts(timeline, spreads, ComboReport.Read(store, car, track, config, trackId, trackName));
+    }
+
+    public static Data Read(StatsStore store, StatQuery q, StatRange range)
+    {
+        var db = store.Db;
+        var heat = new double[7, 24];
+        var hoursDriven = new HashSet<DateTime>();
+        var starts = new List<(DateTime Local, double Seconds)>();
+        foreach (var r in db.Query(StatRegistry.Scope + "SELECT start_utc, end_utc, drive_s FROM s", q.From, q.To))
+        {
+            var local = StatsStore.FromUnix(Convert.ToInt64(r[0])).ToLocalTime();
+            var end = StatsStore.FromUnix(Convert.ToInt64(r[1])).ToLocalTime();
+            double seconds = Convert.ToDouble(r[2] ?? 0d);
+            SpreadOverHours(heat, local, end, seconds, hoursDriven);
+            starts.Add((local, seconds));
+        }
+        var cars = db.Query(StatRegistry.Scope + "SELECT car, SUM(drive_s) t, SUM(laps) FROM s GROUP BY car ORDER BY t DESC", q.From, q.To)
+            .Select(r => new Ranking((string)(r[0] ?? ""), Convert.ToDouble(r[1] ?? 0d), Convert.ToInt64(r[2] ?? 0L))).ToList();
+        var tracks = db.Query(StatRegistry.Scope + """
+            SELECT g.track, SUM(g.drive_s) t, SUM(g.laps),
+                (SELECT x.track_id FROM s x WHERE x.track = g.track AND x.track_id IS NOT NULL ORDER BY x.start_utc DESC LIMIT 1),
+                (SELECT x.track_name FROM s x WHERE x.track = g.track AND x.track_name IS NOT NULL ORDER BY x.start_utc DESC LIMIT 1),
+                (SELECT x.track_config FROM s x WHERE x.track = g.track ORDER BY x.start_utc DESC LIMIT 1)
+            FROM s g GROUP BY g.track ORDER BY t DESC
+            """, q.From, q.To)
+            .Select(r => new Ranking((string)(r[0] ?? ""), Convert.ToDouble(r[1] ?? 0d), Convert.ToInt64(r[2] ?? 0L))
+                { TrackId = r[3] is null ? null : Convert.ToInt32(r[3]), TrackName = r[4] as string ?? "", Config = r[5] as string ?? "" }).ToList();
+        var pair = db.Query(StatRegistry.Scope + "SELECT car, track, SUM(drive_s) t, SUM(laps) FROM s GROUP BY car, track ORDER BY t DESC LIMIT 1", q.From, q.To)
+            .Select(r => new TopPair((string)(r[0] ?? ""), (string)(r[1] ?? ""), Convert.ToDouble(r[2] ?? 0d), Convert.ToInt64(r[3] ?? 0L))).FirstOrDefault();
+        var lapCounts = db.Query(StatRegistry.Scope + "SELECT COUNT(*), SUM(clean = 1) FROM l", q.From, q.To).FirstOrDefault();
+        long scored = lapCounts is null ? 0 : Convert.ToInt64(lapCounts[0] ?? 0L);
+        long clean = lapCounts is null ? 0 : Convert.ToInt64(lapCounts[1] ?? 0L);
+        var types = db.Query(StatRegistry.Scope + "SELECT session_type, SUM(drive_s) t FROM s GROUP BY session_type ORDER BY t DESC", q.From, q.To)
+            .Select(r => ((string)(r[0] ?? ""), Convert.ToDouble(r[1] ?? 0d))).ToList();
+        var bests = db.Query(StatRegistry.Scope + """
+            , pairs AS (SELECT s.car, s.track, s.track_config, COUNT(*) n, MAX(s.start_utc) latest FROM l JOIN s ON s.id = l.session_id WHERE l.clean = 1 GROUP BY s.car, s.track, s.track_config)
+            SELECT p.car, p.track, p.track_config, MIN(laps.time), sessions.start_utc, p.n, p.latest,
+                (SELECT x.track_id FROM sessions x WHERE x.car = p.car AND x.track = p.track AND x.track_config = p.track_config AND x.track_id IS NOT NULL ORDER BY x.start_utc DESC LIMIT 1),
+                (SELECT x.track_name FROM sessions x WHERE x.car = p.car AND x.track = p.track AND x.track_config = p.track_config AND x.track_name IS NOT NULL ORDER BY x.start_utc DESC LIMIT 1)
+            FROM pairs p
+            JOIN sessions ON sessions.car = p.car AND sessions.track = p.track AND sessions.track_config = p.track_config
+            JOIN laps ON laps.session_id = sessions.id
+            WHERE laps.clean = 1 GROUP BY p.car, p.track, p.track_config ORDER BY p.latest DESC, p.car
+            """, q.From, q.To)
+            .Select(r =>
+            {
+                long at = Convert.ToInt64(r[4]);
+                return new PersonalBest($"{r[0]}|{r[1]}|{r[2]}", (string)r[0]!, (string)r[1]!, (string)r[2]!, Convert.ToDouble(r[3]), StatsStore.FromUnix(at), Convert.ToInt64(r[5]), at >= q.From && at < q.To)
+                    { Latest = Convert.ToInt64(r[6]), TrackId = r[7] is null ? null : Convert.ToInt32(r[7]), TrackName = r[8] as string ?? "" };
+            }).ToList();
+
+        (DateTime, double)? heroFirst = bests.Count > 0 && SessionBests(db, bests[0].Car, bests[0].Track, bests[0].Config) is [var first, ..] ? first : null;
+        return new Data(starts.Count, heat, DaysPerCell(hoursDriven), cars, tracks, types, TrendOf(starts, q, range), bests, heroFirst,
+            Racecraft.Read(store, q), pair, clean, scored);
+    }
+
+    internal static void SpreadOverHours(double[,] heat, DateTime start, DateTime end, double seconds, ISet<DateTime>? hoursDriven = null)
+    {
+        if (seconds <= 0) return;
+        if (end > start.AddDays(7)) end = start.AddDays(7);
+        double span = (end - start).TotalSeconds;
+        var hour = new DateTime(start.Year, start.Month, start.Day, start.Hour, 0, 0, start.Kind);
+        if (span <= 0)
+        {
+            heat[(int)start.DayOfWeek, start.Hour] += seconds;
+            hoursDriven?.Add(hour);
+            return;
+        }
+        for (int i = 0; hour < end && i < 7 * 24; i++, hour = hour.AddHours(1))
+        {
+            var from = hour < start ? start : hour;
+            var to = hour.AddHours(1) > end ? end : hour.AddHours(1);
+            heat[(int)hour.DayOfWeek, hour.Hour] += seconds * (to - from).TotalSeconds / span;
+            hoursDriven?.Add(hour);
+        }
+    }
+
+    internal static int[,] DaysPerCell(IEnumerable<DateTime> hoursDriven)
+    {
+        var days = new int[7, 24];
+        foreach (var hour in hoursDriven) days[(int)hour.DayOfWeek, hour.Hour]++;
+        return days;
+    }
+
+    internal static double Quantile(IReadOnlyList<double> sorted, double p)
+    {
+        double at = (sorted.Count - 1) * p;
+        int lo = (int)Math.Floor(at), hi = (int)Math.Ceiling(at);
+        return sorted[lo] + (sorted[hi] - sorted[lo]) * (at - lo);
+    }
+
+    internal static TrendData TrendOf(IReadOnlyList<(DateTime Local, double Seconds)> sessions, StatQuery q, StatRange range)
+    {
+        var now = q.NowUtc.ToLocalTime();
+        var from = range == StatRange.All ? (sessions.Count > 0 ? sessions.Min(s => s.Local) : now) : StatsStore.FromUnix(q.From).ToLocalTime();
+        var to = range == StatRange.All ? now : StatsStore.FromUnix(q.To).ToLocalTime().AddTicks(-1);
+        if (to > now && range != StatRange.Week && range != StatRange.Month) to = now;
+        string unit = range is StatRange.Week or StatRange.Month ? "day" : range == StatRange.Season || (to - from).TotalDays <= 26 * 7 ? "week" : "month";
+        DateTime Start(DateTime t) => unit switch
+        {
+            "day" => t.Date,
+            "week" => t.Date.AddDays(-(((int)t.DayOfWeek + 6) % 7)),
+            _ => new DateTime(t.Year, t.Month, 1),
+        };
+        DateTime Next(DateTime t) => unit switch { "day" => t.AddDays(1), "week" => t.AddDays(7), _ => t.AddMonths(1) };
+        var starts = new List<DateTime>();
+        for (var t = Start(from); t <= to && starts.Count < 400; t = Next(t)) starts.Add(t);
+        var seconds = new double[starts.Count];
+        var counts = new int[starts.Count];
+        foreach (var (local, s) in sessions)
+        {
+            int i = starts.FindLastIndex(t => t <= local);
+            if (i < 0 || local >= Next(starts[i])) continue;
+            seconds[i] += s;
+            counts[i]++;
+        }
+        var c = CultureInfo.CurrentCulture;
+        var bins = starts.Select((t, i) => new TrendBin(
+            unit switch { "day" => range == StatRange.Week ? Dates.Weekday(t) : t.Day.ToString(c), "week" => Dates.Short(t), _ => Dates.ShortMonthYear(t) },
+            unit switch { "day" => Dates.Weekday(t) + " " + Dates.Short(t), "week" => "Week of " + Dates.Date(t), _ => Dates.MonthYear(t) },
+            seconds[i], counts[i])).ToList();
+        return new TrendData(unit switch { "day" => "Driving per day", "week" => "Driving per week", _ => "Driving per month" }, unit is "day" or "week" ? unit : "month", bins);
+    }
+
+    private static readonly string[] Weekdays = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+    private static readonly string[] Weekday = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+    private static readonly string[] EveryWeekday = { "Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays" };
+
+    internal static SolidColorBrush Frozen(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
+    public static FrameworkElement Heatmap(double[,] seconds, int[,] days)
+    {
+        double max = 0;
+        foreach (double v in seconds) max = Math.Max(max, v);
+        var grid = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch, Background = Brushes.Transparent };
+        var tips = new string[7, 24];
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(31) });
+        for (int h = 0; h < 24; h++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 9 });
+        var accent = ((SolidColorBrush)Ui.Res<Brush>("Accent")).Color;
+        Brush Shade(double share) => Frozen(Color.FromArgb((byte)(50 + 205 * Math.Sqrt(share)), accent.R, accent.G, accent.B));
+        var cells = new List<(Border Cell, int Row, int Hour, bool Driven)>();
+        for (int row = 0; row < 7; row++)
+        {
+            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(19) });
+            int day = (row + 1) % 7;
+            var label = new TextBlock { Text = Weekdays[day], Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetRow(label, row);
+            grid.Children.Add(label);
+            for (int h = 0; h < 24; h++)
+            {
+                double v = seconds[day, h];
+                string when = $"{EveryWeekday[day]}, {Dates.Hour(h)} to {Dates.Hour(h + 1)}";
+                double each = v / Math.Max(1, days[day, h]);
+                string usual = each >= 60 ? $"{StatFormat.Duration(each)} of the hour on average" : "Under a minute of the hour on average";
+                tips[row, h] = v > 0 ? $"{when}\nDrove on {SimRacing.Race.RaceFormat.Count(days[day, h], Weekday[day])} in this hour\n{usual}" : $"{when}\nNo driving";
+                var cell = new Border { Margin = new Thickness(1.5) };
+                if (v > 0) cell.Background = Shade(v / max);
+                else cell.SetResourceReference(Border.BackgroundProperty, "MeterTrack");
+                Grid.SetRow(cell, row);
+                Grid.SetColumn(cell, h + 1);
+                grid.Children.Add(cell);
+                cells.Add((cell, row, h, v > 0));
+            }
+        }
+        HoverCells(grid, tips);
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (int h = 0; h < 24; h += 3)
+        {
+            var hour = new TextBlock { Text = Dates.HourLabel(h), Style = Ui.Res<Style>("Caption"), Margin = new Thickness(1.5, 3, 0, 0) };
+            Grid.SetRow(hour, 7);
+            Grid.SetColumn(hour, h + 1);
+            Grid.SetColumnSpan(hour, 3);
+            grid.Children.Add(hour);
+        }
+        var legend = new DockPanel { Margin = new Thickness(31, 10, 0, 0) };
+        var less = new TextBlock { Text = "None", Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+        DockPanel.SetDock(less, Dock.Left);
+        legend.Children.Add(less);
+        var more = new TextBlock { Text = "More", Style = Ui.Res<Style>("Caption"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
+        DockPanel.SetDock(more, Dock.Right);
+        legend.Children.Add(more);
+        var steps = new UniformGrid { Rows = 1 };
+        var none = new Border { Height = 6, Margin = new Thickness(1.5, 0, 1.5, 0) };
+        none.SetResourceReference(Border.BackgroundProperty, "MeterTrack");
+        steps.Children.Add(none);
+        foreach (double share in new[] { 0.1, 0.35, 0.65, 1.0 })
+            steps.Children.Add(new Border { Height = 6, Margin = new Thickness(1.5, 0, 1.5, 0), Background = Shade(share) });
+        legend.Children.Add(steps);
+        Grid.SetRow(legend, 8);
+        Grid.SetColumnSpan(legend, 25);
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.Children.Add(legend);
+        Reveal.Once(grid, () => { foreach (var c in cells) c.Cell.Opacity = 0; }, () => SweepIn(cells));
+        return grid;
+    }
+
+    private static void HoverCells(Grid grid, string[,] tips)
+    {
+        var tip = new ToolTip { PlacementTarget = grid, Placement = PlacementMode.Mouse };
+        (int Row, int Hour) hover = (-1, -1);
+        (int Row, int Hour) CellAt(Point p)
+        {
+            int row = (int)Math.Floor(p.Y / grid.RowDefinitions[0].ActualHeight);
+            if (row < 0 || row >= 7) return (-1, -1);
+            double x = grid.ColumnDefinitions[0].ActualWidth;
+            for (int h = 0; h < 24; h++)
+            {
+                double w = grid.ColumnDefinitions[h + 1].ActualWidth;
+                if (p.X >= x && p.X < x + w) return (row, h);
+                x += w;
+            }
+            return (-1, -1);
+        }
+        grid.MouseMove += (_, e) =>
+        {
+            var near = CellAt(e.GetPosition(grid));
+            if (near == hover) return;
+            hover = near;
+            tip.IsOpen = false;
+            if (near.Row < 0) return;
+            tip.Content = tips[near.Row, near.Hour];
+            tip.IsOpen = true;
+        };
+        grid.MouseLeave += (_, _) =>
+        {
+            hover = (-1, -1);
+            tip.IsOpen = false;
+        };
+    }
+
+    private const double SweepStepMs = 14, CellMs = 300;
+
+    private static void SweepIn(List<(Border Cell, int Row, int Hour, bool Driven)> cells)
+    {
+        foreach (var (cell, row, hour, driven) in cells)
+        {
+            cell.Opacity = 1;
+            double at = (hour + row * 1.5) * SweepStepMs;
+            if (driven) Reveal.PopIn(cell, at, 0.2);
+            else cell.BeginAnimation(UIElement.OpacityProperty, Reveal.Keys(at + CellMs, Motion.Ease, (0, 0), (at, 0), (at + CellMs, 1)));
+        }
+    }
+
+    private const int RankedShown = 8;
+    private const double RankRow = 46, RankPicture = 24;
+
+    public static FrameworkElement Ranked(List<Ranking> items, string empty, bool cars = false)
+    {
+        if (items.Count == 0) return Ui.Text(empty, "Caption");
+        var stack = new StackPanel();
+        double total = Math.Max(1, items.Sum(i => i.Seconds));
+        var hidden = new List<FrameworkElement>();
+        int place = 0;
+        foreach (var item in items)
+        {
+            place++;
+            string name = item.Label.Length > 0 ? item.Label : "Unknown";
+            string time = StatFormat.Duration(item.Seconds);
+            string? laps = item.Laps > 0 ? SimRacing.Race.RaceFormat.Count(item.Laps, "lap") : null;
+            double share = item.Seconds / total;
+            var row = RankGrid($"{name}\n{time}{(laps is null ? "" : " · " + laps)} · {Share(share)} of your driving time", 28, RankPicture * CarPictures.SlotAspect + 14);
+            void Put(UIElement element, int col) { Grid.SetColumn(element, col); row.Children.Add(element); }
+
+            var rank = new TextBlock { Text = place.ToString(CultureInfo.CurrentCulture), Style = Ui.Res<Style>("Caption"), FontSize = 15.5, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center };
+            rank.SetResourceReference(TextBlock.ForegroundProperty, place switch { 1 => "AccentText", 2 => "Place2Text", 3 => "Place3Text", _ => "TextFaint" });
+            Put(rank, 0);
+
+            FrameworkElement picture = cars ? (FrameworkElement?)CarPictures.Slotted(item.Label, RankPicture) ?? new Border() : TrackPicture(item, place == 1);
+            picture.HorizontalAlignment = HorizontalAlignment.Left;
+            picture.VerticalAlignment = VerticalAlignment.Center;
+            Put(picture, 1);
+
+            Put(RankName(name, place == 1 ? "Heading" : "Text"), 2);
+            Put(Figures(time, laps is null ? null : " · " + laps), 3);
+            Put(ShareChip(Share(share), place == 1 ? "AccentText" : "TextFaint", place == 1 ? "AccentSoft" : "MeterTrack"), 4);
+            stack.Children.Add(row);
+            if (place > RankedShown)
+            {
+                row.Visibility = Visibility.Collapsed;
+                hidden.Add(row);
+            }
+        }
+        if (hidden.Count > 0)
+        {
+            string closed = $"Show all {items.Count}", open = $"Show top {RankedShown}";
+            var more = new Button { Content = closed, Style = Ui.Res<Style>("GhostButton"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 14, 0, 0) };
+            more.Click += (_, _) =>
+            {
+                bool show = hidden[0].Visibility != Visibility.Visible;
+                foreach (var row in hidden) row.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                more.Content = show ? open : closed;
+                if (show) foreach (var row in hidden) Motion.FadeIn(row);
+            };
+            stack.Children.Add(more);
+        }
+        return stack;
+    }
+
+    public static FrameworkElement? Totals(Data charts)
+    {
+        var rows = new List<FrameworkElement>();
+        if (charts.Pair is { Seconds: > 0 } pair)
+        {
+            double total = Math.Max(pair.Seconds, charts.Cars.Sum(c => c.Seconds));
+            string time = StatFormat.Duration(pair.Seconds);
+            string? laps = pair.Laps > 0 ? SimRacing.Race.RaceFormat.Count(pair.Laps, "lap") : null;
+            string share = Share(pair.Seconds / total);
+            rows.Add(TotalRow("Most driven pair", $"{pair.Car} at {pair.Track}", time, laps is null ? null : " · " + laps,
+                ShareChip(share, "TextFaint", "MeterTrack"), $"{pair.Car} at {pair.Track}\n{time}{(laps is null ? "" : " · " + laps)} · {share} of your driving time"));
+        }
+        if (charts.ScoredLaps > 0)
+        {
+            string clean = charts.CleanLaps.ToString("N0", CultureInfo.CurrentCulture);
+            string scored = charts.ScoredLaps.ToString("N0", CultureInfo.CurrentCulture);
+            rows.Add(TotalRow("Clean laps", null, clean, $" of {scored}",
+                ShareChip(Share((double)charts.CleanLaps / charts.ScoredLaps), "SageDeep", "MeterTrack"), "Clean laps in this range, and their share of all recorded laps"));
+        }
+        if (rows.Count == 0) return null;
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock { Text = "Totals", Style = Ui.Res<Style>("Eyebrow"), FontSize = 13.5, Margin = new Thickness(0, 6, 0, 6) });
+        foreach (var row in rows) stack.Children.Add(row);
+        return stack;
+    }
+
+    private static Grid TotalRow(string label, string? detail, string figure, string? note, FrameworkElement chip, string tip)
+    {
+        var row = RankGrid(tip, double.NaN, 0);
+        void Put(UIElement element, int col) { Grid.SetColumn(element, col); row.Children.Add(element); }
+        var key = new TextBlock { Text = label, Style = Ui.Res<Style>("Caption"), FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+        Put(key, 0);
+        if (detail is not null) Put(RankName(detail, "Text"), 2);
+        Put(Figures(figure, note), 3);
+        Put(chip, 4);
+        return row;
+    }
+
+    private static Grid RankGrid(string tip, double rankWidth, double pictureWidth)
+    {
+        var row = new Grid { MinHeight = RankRow, ToolTip = tip, Background = Brushes.Transparent };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = double.IsNaN(rankWidth) ? GridLength.Auto : new GridLength(rankWidth) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(pictureWidth) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var rule = Hairline.Rule(new Border { VerticalAlignment = VerticalAlignment.Bottom });
+        rule.SetResourceReference(Border.BackgroundProperty, "Line");
+        Grid.SetColumnSpan(rule, 5);
+        row.Children.Add(rule);
+        return row;
+    }
+
+    private static TextBlock RankName(string text, string brush)
+    {
+        var name = new TextBlock { Text = text, Style = Ui.Res<Style>("Body"), FontSize = 15.5, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 8, 0, 8) };
+        name.SetResourceReference(TextBlock.ForegroundProperty, brush);
+        return name;
+    }
+
+    private static TextBlock Figures(string figure, string? note)
+    {
+        var figures = new TextBlock { Style = Ui.Res<Style>("Caption"), FontSize = 13.5, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        System.Windows.Documents.Typography.SetNumeralAlignment(figures, FontNumeralAlignment.Tabular);
+        var figureRun = new System.Windows.Documents.Run(figure);
+        figureRun.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "Heading");
+        figures.Inlines.Add(figureRun);
+        if (note is not null)
+        {
+            var noteRun = new System.Windows.Documents.Run(note);
+            noteRun.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "TextFaint");
+            figures.Inlines.Add(noteRun);
+        }
+        return figures;
+    }
+
+    private static FrameworkElement TrackPicture(Ranking item, bool first)
+    {
+        double width = RankPicture * CarPictures.SlotAspect, height = RankPicture + 2;
+        var slot = new Grid { Width = width, Height = height };
+        var sketch = new TrackSketch(item.Label, item.Config, "Slate", first ? 2.2 : 1.6) { TrackId = item.TrackId, TrackName = item.TrackName, Opacity = first ? 1 : 0.6 };
+        sketch.MapMissing += (_, _) =>
+        {
+            if (slot.Children.Count > 1) return;
+            var loop = new System.Windows.Shapes.Ellipse { Width = height * 1.4, Height = height * 0.75, StrokeThickness = 1.6, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            loop.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "LineStrong");
+            slot.Children.Add(loop);
+        };
+        slot.Children.Add(sketch);
+        return slot;
+    }
+
+    internal static string Share(double share) =>
+        share > 0 && share < 0.005 ? "<1%" : Math.Round(share * 100).ToString(CultureInfo.CurrentCulture) + "%";
+
+    private static FrameworkElement ShareChip(string share, string text, string background)
+    {
+        var label = new TextBlock { Text = share, FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        label.SetResourceReference(TextBlock.ForegroundProperty, text);
+        var chip = new Border { MinWidth = 50, Height = 24, Padding = new Thickness(6, 0, 6, 0), Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Child = label };
+        chip.SetResourceReference(Border.BackgroundProperty, background);
+        return chip;
+    }
+
+    public static FrameworkElement SessionMix(List<(string Type, double Seconds)> types)
+    {
+        double total = types.Sum(t => t.Seconds);
+        if (total <= 0) return Ui.Text("No driving time in this range.", "Caption");
+        static (string Name, string Brush, int Order) Look(string type) => type switch
+        {
+            "Practice" => ("Practice", "Slate", 0), "Qualify" => ("Qualifying", "Gold", 1), "Race" => ("Race", "Accent", 2),
+            _ => (StatsSessions.TypeName(type), "LineStrong", 3),
+        };
+        var parts = types.Where(t => t.Seconds > 0).Select(t => (Look: Look(t.Type), t.Seconds)).OrderBy(p => p.Look.Order).ToList();
+        var bar = new Grid { Height = 13 };
+        var pieces = new List<Border>();
+        foreach (var (look, seconds) in parts)
+        {
+            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(seconds, GridUnitType.Star) });
+            var piece = new Border { Margin = new Thickness(0, 0, bar.ColumnDefinitions.Count < parts.Count ? 2 : 0, 0), ToolTip = $"{look.Name} · {StatFormat.Duration(seconds)} · {seconds / total:P0}" };
+            piece.SetResourceReference(Border.BackgroundProperty, look.Brush);
+            Grid.SetColumn(piece, bar.ColumnDefinitions.Count - 1);
+            bar.Children.Add(piece);
+            pieces.Add(piece);
+        }
+        var legend = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
+        foreach (var (look, seconds) in parts)
+        {
+            var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 23, 3) };
+            var swatch = new Border { Width = 8, Height = 8, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+            swatch.SetResourceReference(Border.BackgroundProperty, look.Brush);
+            item.Children.Add(swatch);
+            item.Children.Add(new TextBlock { Text = look.Name, Style = Ui.Res<Style>("Body"), FontSize = 12, VerticalAlignment = VerticalAlignment.Center });
+            var figure = new TextBlock { Text = $"{StatFormat.Duration(seconds)} · {seconds / total:P0}", Style = Ui.Res<Style>("Caption"), Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            item.Children.Add(figure);
+            legend.Children.Add(item);
+        }
+        Reveal.Once(bar, () => { bar.Opacity = 0; foreach (var piece in pieces) piece.Opacity = 0; }, () => WipeIn(bar, pieces, legend));
+        return new StackPanel { Children = { bar, legend } };
+    }
+
+    private const double WipeMs = 720, PieceLagMs = 110;
+
+    private static void WipeIn(Grid bar, List<Border> pieces, Panel legend)
+    {
+        bar.Opacity = 1;
+        var wipe = new ScaleTransform();
+        bar.RenderTransformOrigin = new Point(0, 0.5);
+        bar.RenderTransform = wipe;
+        wipe.BeginAnimation(ScaleTransform.ScaleXProperty, Reveal.Keys(WipeMs, Motion.Ease, (0, 0), (WipeMs, 1)));
+        for (int i = 0; i < pieces.Count; i++)
+        {
+            pieces[i].Opacity = 1;
+            double at = i * PieceLagMs;
+            pieces[i].BeginAnimation(UIElement.OpacityProperty, Reveal.Keys(at + 260, null, (0, 0), (at, 0), (at + 260, 1)));
+        }
+        int n = 0;
+        foreach (UIElement item in legend.Children) Motion.Enter(item, 240 + n++ * 70, 6);
+    }
+
+    public static FrameworkElement Trend(TrendData trend)
+    {
+        var chart = new TrendChart(trend.Bins) { Height = 162 };
+        Reveal.Once(chart, () => chart.Grow = 0, () =>
+        {
+            chart.Grow = 1;
+            chart.BeginAnimation(TrendChart.GrowProperty, Reveal.Keys(TrendChart.GrowMs, null, (0, 0), (TrendChart.GrowMs, 1)));
+        });
+        return chart;
+    }
+
+    public static FrameworkElement Progression(List<(DateTime When, double Lap)> points) => new ProgressionChart(points) { Height = 186 };
+
+    public static FrameworkElement Consistency(List<SessionSpread> sessions) => new ConsistencyChart(sessions) { Height = 186 };
+
+    internal static string AxisLap(double seconds, double step)
+    {
+        string text = StatFormat.LapTime(seconds + 0.0004);
+        int decimals = step >= 1 ? 0 : Math.Abs(step * 10 - Math.Round(step * 10)) < 1e-9 ? 1 : 2;
+        int dot = text.LastIndexOf('.');
+        return dot < 0 ? text : decimals == 0 ? text[..dot] : text[..Math.Min(text.Length, dot + 1 + decimals)];
+    }
+
+    internal static (double Lo, double Hi, double Step) LapScale(double lo, double hi)
+    {
+        double span = Math.Max(0.2, hi - lo);
+        double step = new[] { 0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60 }.FirstOrDefault(s => span / s <= 4, 120);
+        return (Math.Floor((lo - step * 0.25) / step) * step, Math.Ceiling((hi + step * 0.25) / step) * step, step);
+    }
+
+    internal abstract class HoverChart : FrameworkElement
+    {
+        protected const double Left = 57, Bottom = 19, Top = 8, Right = 11;
+        private readonly ToolTip _tip;
+        protected int Hover = -1;
+
+        protected HoverChart() => _tip = new ToolTip { PlacementTarget = this, Placement = PlacementMode.Mouse };
+
+        protected abstract int HitAt(Point p);
+        protected abstract string TipOf(int index);
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            int near = HitAt(e.GetPosition(this));
+            if (near == Hover) return;
+            Hover = near;
+            _tip.IsOpen = false;
+            if (near >= 0)
+            {
+                _tip.Content = TipOf(near);
+                _tip.IsOpen = true;
+            }
+            InvalidateVisual();
+        }
+
+        protected override void OnMouseLeave(MouseEventArgs e)
+        {
+            base.OnMouseLeave(e);
+            Hover = -1;
+            _tip.IsOpen = false;
+            InvalidateVisual();
+        }
+
+        protected double Dpi => VisualTreeHelper.GetDpi(this).PixelsPerDip;
+
+        protected virtual double LabelSize => 10.5;
+
+        protected FormattedText Text(string s, Brush? brush = null, bool bold = false, double? size = null) =>
+            new(TerminalFx.Drawn(this, s), CultureInfo.CurrentCulture, FlowDirection.LeftToRight, ThemeManager.UiFace(bold: bold), size ?? LabelSize, brush ?? Ui.Res<Brush>("TextMuted"), Dpi);
+
+        protected Func<double, double> LapAxis(DrawingContext dc, double lo, double hi, double step)
+        {
+            double w = ActualWidth, plotH = ActualHeight - Top - Bottom;
+            double Y(double lap) => Top + plotH * (hi - lap) / (hi - lo);
+            double px = Hairline.ScaleOf(this);
+            var grid = Hairline.Pen(Ui.Res<Brush>("GridLine"), px);
+            for (double v = lo; v <= hi + step / 2; v += step)
+            {
+                double y = Hairline.Snap(Y(v), px);
+                dc.DrawLine(grid, new Point(Left, y), new Point(w - Right, y));
+                var label = Text(AxisLap(v, step));
+                dc.DrawText(label, new Point(Left - 8 - label.Width, y - label.Height / 2));
+            }
+            dc.DrawLine(Hairline.Pen(Ui.Res<Brush>("LineStrong"), px), new Point(Left, Hairline.Snap(ActualHeight - Bottom, px)), new Point(w - Right, Hairline.Snap(ActualHeight - Bottom, px)));
+            return Y;
+        }
+    }
+
+    private sealed class ProgressionChart : HoverChart
+    {
+        private readonly List<(DateTime When, double Lap)> _points;
+
+        public ProgressionChart(List<(DateTime When, double Lap)> points)
+        {
+            _points = points;
+            ChartReveal.Once(this);
+        }
+
+        private (double Min, double Max) TimeScale()
+        {
+            double min = _points[0].When.Ticks, max = _points[^1].When.Ticks;
+            if (max - min < TimeSpan.TicksPerDay) { min -= TimeSpan.TicksPerDay; max += TimeSpan.TicksPerDay; }
+            return (min, max);
+        }
+
+        private Point At(int i)
+        {
+            var (lo, hi, _) = LapScale(_points.Min(p => p.Lap), _points.Max(p => p.Lap));
+            var (min, max) = TimeScale();
+            double w = Math.Max(1, ActualWidth - Left - Right), h = Math.Max(1, ActualHeight - Top - Bottom);
+            return new Point(Left + w * (_points[i].When.Ticks - min) / (max - min), Top + h * (hi - _points[i].Lap) / (hi - lo));
+        }
+
+        protected override int HitAt(Point p)
+        {
+            int near = -1;
+            double best = 14;
+            for (int i = 0; i < _points.Count; i++)
+                if ((At(i) - p).Length is var d && d < best) { best = d; near = i; }
+            return near;
+        }
+
+        protected override string TipOf(int i)
+        {
+            var p = _points[i];
+            string gain = i > 0 ? $" ({StatFormat.Value(StatKind.LapDelta, p.Lap - _points[i - 1].Lap, false)})" : " (first clean lap)";
+            return $"{StatFormat.LapTime(p.Lap)}{gain}\n{Dates.DateTime(p.When.ToLocalTime())}";
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            double w = ActualWidth, h = ActualHeight;
+            dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
+            if (_points.Count == 0 || w < Left + Right + 20) return;
+            var (lo, hi, step) = LapScale(_points.Min(p => p.Lap), _points.Max(p => p.Lap));
+            LapAxis(dc, lo, hi, step);
+
+            var axis = Hairline.Pen(Ui.Res<Brush>("LineStrong"), this);
+            var (min, max) = TimeScale();
+            string format = (max - min) / TimeSpan.TicksPerDay > 300 ? CultureInfo.CurrentCulture.DateTimeFormat.YearMonthPattern.Replace("MMMM", "MMM") : Dates.ShortPattern;
+            double plotW = w - Left - Right;
+            var sample = Text(new DateTime(2026, 12, 28).ToString(format, CultureInfo.CurrentCulture));
+            int ticks = Math.Clamp((int)(plotW / (sample.Width + 28)), 1, 6);
+            string? previous = null;
+            for (int i = 0; i <= ticks; i++)
+            {
+                double x = Left + plotW * i / ticks;
+                string text = new DateTime((long)(min + (max - min) * i / ticks), DateTimeKind.Utc).ToLocalTime().ToString(format, CultureInfo.CurrentCulture);
+                if (text == previous) continue;
+                previous = text;
+                var label = Text(text);
+                dc.DrawLine(axis, new Point(Hairline.Snap(x, Hairline.ScaleOf(this)), h - Bottom), new Point(Hairline.Snap(x, Hairline.ScaleOf(this)), h - Bottom + 4));
+                dc.DrawText(label, new Point(Math.Clamp(x - label.Width / 2, Left - 20, w - label.Width), h - Bottom + 6));
+            }
+
+            var accent = Ui.Res<Brush>("Graph");
+            var steps = new StreamGeometry();
+            using (var g = steps.Open())
+            {
+                g.BeginFigure(At(0), false, false);
+                for (int i = 1; i < _points.Count; i++)
+                {
+                    var p = At(i);
+                    g.LineTo(new Point(p.X, At(i - 1).Y), true, true);
+                    g.LineTo(p, true, true);
+                }
+            }
+            steps.Freeze();
+            dc.DrawGeometry(null, new Pen(accent, 2) { LineJoin = PenLineJoin.Round }, steps);
+            var ring = new Pen(Ui.Res<Brush>("Surface"), 2);
+            for (int i = 0; i < _points.Count; i++)
+            {
+                bool current = i == _points.Count - 1;
+                double r = i == Hover ? 6 : current ? 5 : 3.5;
+                dc.DrawEllipse(accent, current || i == Hover ? ring : null, At(i), r, r);
+            }
+            var last = At(_points.Count - 1);
+            var best = Text(StatFormat.LapTime(_points[^1].Lap), Ui.Res<Brush>("Heading"), bold: true, size: 11);
+            double bx = last.X + 10 + best.Width <= w ? last.X + 10 : last.X - 10 - best.Width;
+            dc.DrawText(best, new Point(bx, Math.Max(0, last.Y - best.Height - 4)));
+        }
+    }
+
+    private sealed class ConsistencyChart : HoverChart
+    {
+        private readonly List<SessionSpread> _sessions;
+
+        public ConsistencyChart(List<SessionSpread> sessions)
+        {
+            _sessions = sessions;
+            ChartReveal.Once(this, upward: true);
+        }
+
+        private double Slot => (ActualWidth - Left - Right) / Math.Max(1, _sessions.Count);
+
+        protected override int HitAt(Point p)
+        {
+            if (p.X < Left || p.X > ActualWidth - Right || p.Y > ActualHeight - Bottom) return -1;
+            return Math.Clamp((int)((p.X - Left) / Slot), 0, _sessions.Count - 1);
+        }
+
+        protected override string TipOf(int i)
+        {
+            var s = _sessions[i];
+            return $"{Dates.DateTime(s.When.ToLocalTime())}{(s.Type.Length > 0 ? " · " + StatsSessions.TypeName(s.Type) : "")} · {SimRacing.Race.RaceFormat.Count(s.Laps, "clean lap")}\n"
+                + $"Fastest {StatFormat.LapTime(s.Best)} · median {StatFormat.LapTime(s.Median)}\n"
+                + $"Middle half {StatFormat.LapTime(s.Q1)}–{StatFormat.LapTime(s.Q3)} · spread {StatFormat.Value(StatKind.Seconds, s.StdDev, false)}";
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            double w = ActualWidth, h = ActualHeight;
+            dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
+            if (_sessions.Count == 0 || w < Left + Right + 20) return;
+            var (lo, hi, step) = LapScale(_sessions.Min(s => s.Best), _sessions.Max(s => s.P90));
+            var y = LapAxis(dc, lo, hi, step);
+            double slot = Slot, box = Math.Clamp(slot * 0.5, 4, 22);
+            var accent = Ui.Res<Brush>("Graph");
+            var soft = Ui.Res<Brush>("GraphSoft");
+            var whisker = new Pen(Ui.Res<Brush>("TextMuted"), 1.5);
+            var edge = new Pen(accent, 1.5);
+            var median = new Pen(Ui.Res<Brush>("Heading"), 2);
+            var hover = Ui.Res<Brush>("Hover");
+            for (int i = 0; i < _sessions.Count; i++)
+            {
+                var s = _sessions[i];
+                double x = Left + slot * (i + 0.5);
+                if (i == Hover) dc.DrawRectangle(hover, null, new Rect(Left + slot * i, Top, slot, h - Top - Bottom));
+                dc.DrawLine(whisker, new Point(x, y(s.Best)), new Point(x, y(s.P90)));
+                dc.DrawLine(whisker, new Point(x - box / 4, y(s.Best)), new Point(x + box / 4, y(s.Best)));
+                double top = y(s.Q3), bottom = y(s.Q1);
+                dc.DrawRectangle(soft, edge, new Rect(x - box / 2, top, box, Math.Max(2, bottom - top)));
+                dc.DrawLine(median, new Point(x - box / 2, y(s.Median)), new Point(x + box / 2, y(s.Median)));
+            }
+            var days = _sessions.GroupBy(x => x.When.ToLocalTime().Date).ToDictionary(g => g.Key, g => g.Count());
+            string LabelOf(SessionSpread x)
+            {
+                var local = x.When.ToLocalTime();
+                string date = Dates.Short(local);
+                return days[local.Date] > 1 && x.Type.Length > 0 ? $"{date} {StatsSessions.TypeName(x.Type)[0]}" : date;
+            }
+            var sample = Text("28 Dec Q");
+            int every = Math.Max(1, (int)Math.Ceiling((sample.Width + 16) / slot));
+            for (int i = 0; i < _sessions.Count; i += every)
+            {
+                var label = Text(LabelOf(_sessions[i]));
+                double x = Left + slot * (i + 0.5);
+                dc.DrawText(label, new Point(Math.Clamp(x - label.Width / 2, Left - 20, w - label.Width), h - Bottom + 6));
+            }
+        }
+    }
+
+    private sealed class TrendChart : HoverChart
+    {
+        private new const double Left = 37;
+        public const double GrowMs = 1000;
+        private const double GrowSpread = 6;
+        private readonly List<TrendBin> _bins;
+
+        public static readonly DependencyProperty GrowProperty = DependencyProperty.Register(nameof(Grow), typeof(double), typeof(TrendChart),
+            new FrameworkPropertyMetadata(1.0, FrameworkPropertyMetadataOptions.AffectsRender));
+
+        public double Grow { get => (double)GetValue(GrowProperty); set => SetValue(GrowProperty, value); }
+
+        public TrendChart(List<TrendBin> bins) => _bins = bins;
+
+        private double Slot => (ActualWidth - Left - Right) / Math.Max(1, _bins.Count);
+
+        protected override int HitAt(Point p)
+        {
+            if (_bins.Count == 0 || p.X < Left || p.X > ActualWidth - Right || p.Y > ActualHeight - Bottom) return -1;
+            return Math.Clamp((int)((p.X - Left) / Slot), 0, _bins.Count - 1);
+        }
+
+        protected override string TipOf(int i)
+        {
+            var b = _bins[i];
+            return $"{b.Tip}\n{(b.Seconds > 0 ? StatFormat.Duration(b.Seconds) : "No driving")}{(b.Sessions > 0 ? $" · {SimRacing.Race.RaceFormat.Count(b.Sessions, "session")}" : "")}";
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            double w = ActualWidth, h = ActualHeight;
+            dc.DrawRectangle(Brushes.Transparent, null, new Rect(0, 0, w, h));
+            if (_bins.Count == 0 || w < Left + Right + 20) return;
+            double maxHours = Math.Max(_bins.Max(b => b.Seconds) / 3600, 0.01);
+            double step = new[] { 0.25, 0.5, 1, 2, 3, 5, 10, 20, 50 }.FirstOrDefault(s => maxHours / s <= 4, 100);
+            double top = Math.Ceiling(maxHours / step) * step, plotH = h - Top - Bottom;
+            double Y(double hours) => Top + plotH * (1 - hours / top);
+            double px = Hairline.ScaleOf(this);
+            var grid = Hairline.Pen(Ui.Res<Brush>("GridLine"), px);
+            for (double v = 0; v <= top + step / 2; v += step)
+            {
+                double yy = Hairline.Snap(Y(v), px);
+                dc.DrawLine(grid, new Point(Left, yy), new Point(w - Right, yy));
+                var label = Text(v == 0 ? "0" : v < 1 ? $"{v * 60:0}m" : $"{v:0.#}h");
+                dc.DrawText(label, new Point(Left - 8 - label.Width, yy - label.Height / 2));
+            }
+            double slot = Slot, bar = Math.Max(2, slot * 0.66);
+            var accent = Ui.Res<Brush>("Mint");
+            var hover = Ui.Res<Brush>("Heading");
+            for (int i = 0; i < _bins.Count; i++)
+            {
+                if (_bins[i].Seconds <= 0) continue;
+                double hours = _bins[i].Seconds / 3600;
+                if (Grow < 1) hours *= FrameDriver.Spring((Grow * (_bins.Count + GrowSpread) - i) / GrowSpread);
+                if (hours <= 0) continue;
+                double x = Left + slot * i + (slot - bar) / 2, yy = Math.Max(0, Y(hours));
+                dc.DrawRectangle(i == Hover ? hover : accent, null, new Rect(x, yy, bar, Math.Max(1, h - Bottom - yy)));
+            }
+            dc.DrawLine(Hairline.Pen(Ui.Res<Brush>("LineStrong"), px), new Point(Left, Hairline.Snap(h - Bottom, px)), new Point(w - Right, Hairline.Snap(h - Bottom, px)));
+            var sample = Text(_bins.OrderByDescending(b => b.Label.Length).First().Label);
+            int every = Math.Max(1, (int)Math.Ceiling((sample.Width + 12) / slot));
+            for (int i = 0; i < _bins.Count; i += every)
+            {
+                var label = Text(_bins[i].Label);
+                double x = Left + slot * (i + 0.5);
+                dc.DrawText(label, new Point(Math.Clamp(x - label.Width / 2, 0, w - label.Width), h - Bottom + 6));
+            }
+        }
+    }
+}

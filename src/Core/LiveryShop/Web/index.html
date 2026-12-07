@@ -452,6 +452,7 @@ details.more{margin-top:6px!important}details.more>summary{min-height:28px!impor
     <label data-for="gradient">Second color<input type="color" id="bColor2" value="#ffffff"></label>
     <label class="w" data-for="gradient">Shape<select id="bGType"><option value="linear">Straight</option><option value="radial">From the center</option></select></label>
     <label class="w" id="bFinL" data-for="finbrush">Finish<select id="bFin"></select></label>
+    <label class="w" data-for="brush" title="Strokes in a different finish go on a new brush layer">Finish<select id="bPFin"></select></label>
     <label class="w" id="bEraseL" data-for="eraser">Eraser<select id="bErase"><option value="">Rub out</option><option value="back">Bring back</option></select></label>
     <label class="w" data-norv data-for="brush eraser finbrush smudge blurb clone"><span style="display:flex;justify-content:space-between">Size<span id="bSizeV">40 px</span></span><input type="range" id="bSize" min="0" max="1000" value="552"></label>
     <label class="w" data-for="brush eraser finbrush smudge blurb clone">Softness<input type="range" id="bSoft" min="0" max="1" step="0.05" value="0.3"></label>
@@ -462,7 +463,6 @@ details.more{margin-top:6px!important}details.more>summary{min-height:28px!impor
     <label class="w" data-for="brush eraser finbrush smudge blurb clone" title="Used with a drawing tablet pen">Pen pressure<select id="bPress"><option value="size">Changes size</option><option value="op">Changes opacity</option><option value="both">Changes both</option><option value="">Off</option></select></label>
     <label class="w" data-for="bucket" title="How different a color can be and still get filled">Tolerance<input type="range" id="bTol" min="0" max="255" step="1" value="32"></label>
     <label class="chk w" data-for="bucket"><input type="checkbox" id="bContig" checked>Only areas that touch</label>
-    <label class="chk w" data-for="brush eraser finbrush smudge blurb clone" title="Shows each dab sooner by skipping a frame of screen buffering and reading every mouse or pen update. Try it if the brush trails behind the cursor. Takes effect when Graphica starts again"><input type="checkbox" id="bLowLat">Low-latency brush (test)</label>
     <label class="chk w" data-for="brush eraser finbrush smudge blurb clone" title="Keeps brush layers at the sheet size instead of twice it: a quarter of the memory per layer and per undo step, with slightly softer fine detail. Good for PCs with 8 GB of memory or less. Strokes you already made are kept and shown at this size. Takes effect when Graphica starts again"><input type="checkbox" id="bStdRes">Lighter brush layers</label>
     <label class="w" data-for="brush eraser finbrush">Mirror strokes<select id="bMirror"><option value="">Off</option><option value="x">Left / right</option><option value="y">Top / bottom</option><option value="xy">Both</option></select></label>
    </div>
@@ -586,7 +586,8 @@ details.more{margin-top:6px!important}details.more>summary{min-height:28px!impor
     <label title="Set automatically from the car's template">Sheet size<span id="sizeS" class="ro">2048 × 2048</span></label>
    </div>
    <div class="f" id="baseFin" style="margin-top:8px"></div>
-   <p class="note">Finish is how shiny or metallic the paint is. Shapes use this finish unless you give them their own.</p>
+   <div class="f" id="paintFin" style="margin-top:8px"></div>
+   <p class="note">Finish is how shiny or metallic the paint is. Shapes and brush strokes use the paint finish unless you give them their own.</p>
   </section>
   <section>
    <h2>Swap a color</h2>
@@ -837,21 +838,18 @@ const stdRes=(()=>{try{const v=localStorage.getItem('graphica-brushres');return 
 let PR=stdRes?1:2;let areaCan=null,RS=1;
 /* Sheets past 4096 keep brush layers at sheet size: twice that would be at the browser's canvas limit and a gigabyte per layer. */
 const syncPR=()=>{PR=stdRes||S>4096?1:2};
-const doc={base:'#f2f2f2',layers:[],groups:{},guides:[],fin:{fin:'gloss',fm:0,fr:40,fc:0},fonts:[],clearBase:false,wheel:null,wheelFin:{fin:'orig',fm:0,fr:40,fc:0},team:['#c8371e','#141210','#f2f2f2']}, assets={}, imgs={}, pcs={}, pcLoad={};
+const doc={base:'#f2f2f2',layers:[],groups:{},guides:[],fin:{fin:'gloss',fm:0,fr:40,fc:0},paintFin:{fin:'base',fm:0,fr:40,fc:0},fonts:[],clearBase:false,wheel:null,wheelFin:{fin:'orig',fm:0,fr:40,fc:0},team:['#c8371e','#141210','#f2f2f2']}, assets={}, imgs={}, pcs={}, pcLoad={};
 const tpl={layers:[],op:.7,show:true};
 const view={z:.3,x:0,y:0};
-const brush={color:'#141210',size:40,soft:.3,op:1,mirror:'',fin:'matte',back:false,flow:1,str:.6,space:.12,press:'size',tol:32,contig:true,color2:'#ffffff',gend:'clear',gtype:'linear',tip:'round'};
+const brush={color:'#141210',size:40,soft:.3,op:1,mirror:'',fin:'matte',pfin:'base',back:false,flow:1,str:.6,space:.12,press:'size',tol:32,contig:true,color2:'#ffffff',gend:'clear',gtype:'linear',tip:'round'};
 let cloneSrc=null,cloneOff=null,selMask=null,ants=null,hlab=[];
 const viewPrefs=(()=>{try{return JSON.parse(localStorage.getItem('liveryshop-view')||'{}')}catch(e){return{}}})();let rulers=!!viewPrefs.rulers;const grid={on:!!viewPrefs.grid,size:viewPrefs.gsize||64,op:viewPrefs.gop??.3,snap:viewPrefs.snap!==false,snapLayers:viewPrefs.snapl!==false};
 function gridStep(z){let s=grid.size;while(s*z<10&&s<S)s*=2;return s}
 let selC='#ff7a1a',selAt=-1e4;function selCol(){const t=performance.now();if(t-selAt>1000){selAt=t;const v=getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();if(v)selC=v}return selC}
 const areaOpt={tol:32,contig:true,feather:0};
 const mirrorPts=(x,y)=>{const m=brush.mirror,o=[];if(m.includes('x'))o.push([S-x,y]);if(m.includes('y'))o.push([x,S-y]);if(m==='xy')o.push([S-x,S-y]);return o};
-/* Low-latency brush (opt-in, read once at start): a desynchronized canvas skips the compositor's frame queue, and
-   pointerrawupdate delivers every mouse/pen update instead of one per frame. The canvas mode can't change later. */
-const lowLat=(()=>{try{return localStorage.getItem('graphica-lowlat')==='1'}catch(e){return false}})();
 
-const cv=$('#cv'), ctx=cv.getContext('2d',lowLat?{desynchronized:true}:undefined), stage=$('#stage');
+const cv=$('#cv'), ctx=cv.getContext('2d'), stage=$('#stage');
 let dpr=1, W=0, H=0;
 const C=v=>typeof v==='string'&&v[0]==='@'?(doc.team[+v[1]-1]||'#888888'):v;
 const TEAMN=['Primary','Secondary','Accent'];
@@ -960,13 +958,16 @@ const PRESETS={gloss:['Gloss paint',0,40,0],satin:['Satin',0,95,0],matte:['Matte
 const PATS={none:'None',checker:'Checkers',carbon:'Carbon fibre',dots:'Dots',halftone:'Halftone fade',pinstripe:'Pinstripes',stripes:'Stripes',hex:'Hexagons',camo:'Digital camo',scales:'Scales',linefade:'Line fade'};
 const DRAWN_PATS=new Set(['halftone','linefade']);
 const WHEEL_FINS={orig:['Stock'],matte:['Matte',0,225,255],chrome:['Chrome',255,6,255],brushed:['Brushed',255,110,255],semigloss:['Semigloss',0,70,0]};
-function finVals(o){if(o.fin==='base')return finVals(doc.fin);if(o.fin==='custom')return[o.fm|0,o.fr|0,o.fc|0];const p=PRESETS[o.fin]||PRESETS.gloss;return[p[1],p[2],p[3]]}
+function finVals(o){if(o.fin==='base')return finVals(o===doc.paintFin?doc.fin:doc.paintFin);if(o.fin==='custom')return[o.fm|0,o.fr|0,o.fc|0];const p=PRESETS[o.fin]||PRESETS.gloss;return[p[1],p[2],p[3]]}
 const specColor=o=>{const[m,r,c]=finVals(o);return`rgb(${m},${r},${c})`};
 function hexA(h,a){const n=parseInt(String(h).slice(1,7),16)||0;return`rgba(${n>>16&255},${n>>8&255},${n&255},${a})`}
 const maskCache=new Map();
+let liveTint=null,tintCap=4096;
 function tinted(im,color,key){
  const kk=key&&key+'|'+color;if(kk&&maskCache.has(kk))return maskCache.get(kk);
- const c=document.createElement('canvas');c.width=Math.min(4096,im.naturalWidth||im.width||512);c.height=Math.min(4096,im.naturalHeight||im.height||512);
+ const cap=kk?4096:tintCap,w=Math.min(cap,im.naturalWidth||im.width||512),h=Math.min(cap,im.naturalHeight||im.height||512);
+ const c=kk?document.createElement('canvas'):(liveTint||(liveTint=document.createElement('canvas')));if(c.width!==w||c.height!==h){c.width=w;c.height=h}
+ if(!kk){const z=c.getContext('2d');z.globalCompositeOperation='source-over';z.clearRect(0,0,w,h)}
  const x=c.getContext('2d');x.drawImage(im,0,0,c.width,c.height);x.globalCompositeOperation='source-in';x.fillStyle=color;x.fillRect(0,0,c.width,c.height);
  if(kk){if(maskCache.size>40)maskCache.clear();maskCache.set(kk,c)}return c;
 }
@@ -1533,14 +1534,14 @@ function drawFrameNow(){
 
 /* ---------- history & storage ---------- */
 let hist=[],hi=-1,storeT=null,openSnap=null,openCar=null,openAssets=null,sessionStored=false,sessionChecked=false,histT=0;const histSaved=new Set(),HIST_KEEP=60,HIST_SAVE_MB=200;
-const docData=()=>({S,base:doc.base,layers:doc.layers,groups:doc.groups,guides:doc.guides,fin:doc.fin,fonts:doc.fonts,clearBase:doc.clearBase,wheel:doc.wheel,wheelFin:doc.wheelFin,team:doc.team});
+const docData=()=>({S,base:doc.base,layers:doc.layers,groups:doc.groups,guides:doc.guides,fin:doc.fin,paintFin:doc.paintFin,fonts:doc.fonts,clearBase:doc.clearBase,wheel:doc.wheel,wheelFin:doc.wheelFin,team:doc.team});
 const snap=()=>JSON.stringify(docData(),(k,v)=>k[0]==='_'?undefined:v);
 function commit(sync=true){docGen++;for(const g in doc.groups)if(!doc.layers.some(l=>l.group===g))delete doc.groups[g];for(const l of doc.layers)if(l.group&&!doc.groups[l.group])doc.groups[l.group]={name:doc.layers.some(x=>x.group===l.group&&x.name==='Number')?'Number':l.name,open:false,opacity:1,blend:'normal',hidden:false};const s0=hi>=0?hist[hi]:null,s1=snap();hist=hist.slice(0,hi+1);hlab=hlab.slice(0,hi+1);hist.push(s1);hlab.push({a:s0,b:s1});labelsSoon();if(hist.length>200){hist.shift();hlab.shift()}hi=hist.length-1;trimHist();prune();store();ui();if(sync)scheduleSync();if(doc.layers.some(isProj))projSoon()}
 function idFloor(){let n=1;for(const l of doc.layers)n=Math.max(n,(+l.id||0)+1);for(const k of Object.keys(assets)){const m=/^a(\d+)$/.exec(k);if(m)n=Math.max(n,+m[1]+1)}for(const g of Object.keys(doc.groups||{})){const m=/^g(\d+)$/.exec(g);if(m)n=Math.max(n,+m[1]+1)}return n}
 let inRestore=false;
 function restore(s){inRestore=true;try{restoreNow(s)}finally{inRestore=false}}
 function restoreNow(s){
- const o=JSON.parse(s),ids=sels.map(l=>l.id);S=o.S;syncPR();doc.base=o.base;doc.layers=o.layers;doc.groups=o.groups||{};doc.guides=o.guides||[];doc.fin=o.fin;doc.fonts=o.fonts||[];doc.clearBase=!!o.clearBase;doc.wheel=o.wheel||null;doc.wheelFin=o.wheelFin||{fin:'orig',fm:0,fr:40,fc:0};if(o.team)doc.team=[...o.team];teamUI();
+ const o=JSON.parse(s),ids=sels.map(l=>l.id);S=o.S;syncPR();doc.base=o.base;doc.layers=o.layers;doc.groups=o.groups||{};doc.guides=o.guides||[];doc.fin=o.fin;doc.paintFin=o.paintFin||{fin:'base',fm:0,fr:40,fc:0};doc.fonts=o.fonts||[];doc.clearBase=!!o.clearBase;doc.wheel=o.wheel||null;doc.wheelFin=o.wheelFin||{fin:'orig',fm:0,fr:40,fc:0};if(o.team)doc.team=[...o.team];teamUI();
  nid=Math.max(nid,idFloor());setSels(doc.layers.filter(l=>ids.includes(l.id)));
  for(const l of doc.layers)if(l.type==='image'&&l.src&&!imgs[l.src]&&typeof assets[l.src]==='string')loadImg(l.src);
  $('#baseC').value=C(doc.base);$('#wheelC').value=doc.wheel||'#ffffff';$('#sizeS').textContent=S+' × '+S;carUI();ui();draw();store();scheduleSync();
@@ -1558,7 +1559,7 @@ function describe(a,b){
  if(ch.length===1){const o=ia.get(ch[0].id),n=ch[0];if(o.src!==n.src&&n.type==='paint'&&o.tight===n.tight)return`Painted on ${q(n.name)}`;if(o.name!==n.name)return`Renamed ${q(n.name)}`;if(o.hidden!==n.hidden)return`${n.hidden?'Hid':'Showed'} ${q(n.name)}`;if(o.w!==n.w||o.h!==n.h)return`Resized ${q(n.name)}`;if(o.x!==n.x||o.y!==n.y)return`Moved ${q(n.name)}`;if(o.rot!==n.rot)return`Turned ${q(n.name)}`;return`Changed ${q(n.name)}`}
  if(ch.length)return`Changed ${plural(ch.length,'layer')}`;
  if(JSON.stringify(A.groups||{})!==JSON.stringify(B.groups||{}))return'Changed a group';if(JSON.stringify(A.guides||[])!==JSON.stringify(B.guides||[]))return'Changed the guides';
- if((A.team||[]).join()!==(B.team||[]).join())return'Changed the team colors';if(A.base!==B.base)return'Changed the base paint';if(JSON.stringify(A.fin)!==JSON.stringify(B.fin))return'Changed the base finish';return'Changed the design';
+ if((A.team||[]).join()!==(B.team||[]).join())return'Changed the team colors';if(A.base!==B.base)return'Changed the base paint';if(JSON.stringify(A.fin)!==JSON.stringify(B.fin))return'Changed the base finish';if(JSON.stringify(A.paintFin||null)!==JSON.stringify(B.paintFin||null))return'Changed the paint finish';return'Changed the design';
 }
 /* The highlight of the current step is one element that stays in the list and glides to the step, instead of a background that jumps from row to row. */
 let histMark=null;
@@ -1653,7 +1654,7 @@ function loadProject(o,sync=true){
  const size=Math.round(+o.S);
  Object.assign(assets,o.assets&&typeof o.assets==='object'&&!Array.isArray(o.assets)?o.assets:{});
  S=size>=256&&size<=8192?size:2048;syncPR();const cl=cleanLayers(o.layers);if(cl.bad)setTimeout(()=>toast(`${plural(cl.bad,'damaged layer')} could not be opened and ${cl.bad===1?'was':'were'} left out.`),0);
- doc.base=typeof o.base==='string'?o.base:'#f2f2f2';doc.layers=cl.layers;doc.groups=o.groups&&typeof o.groups==='object'&&!Array.isArray(o.groups)?o.groups:{};doc.guides=Array.isArray(o.guides)?o.guides.filter(g=>g&&(g.a==='x'||g.a==='y')&&Number.isFinite(g.v)):[];doc.fin=o.fin&&typeof o.fin==='object'?o.fin:{fin:'gloss',fm:0,fr:40,fc:0};doc.fonts=[];doc.clearBase=!!o.clearBase;doc.wheel=o.wheel||null;doc.wheelFin=o.wheelFin||{fin:'orig',fm:0,fr:40,fc:0};if(Array.isArray(o.team))doc.team=o.team.map(c=>typeof c==='string'?c:'#808080');teamUI();
+ doc.base=typeof o.base==='string'?o.base:'#f2f2f2';doc.layers=cl.layers;doc.groups=o.groups&&typeof o.groups==='object'&&!Array.isArray(o.groups)?o.groups:{};doc.guides=Array.isArray(o.guides)?o.guides.filter(g=>g&&(g.a==='x'||g.a==='y')&&Number.isFinite(g.v)):[];doc.fin=o.fin&&typeof o.fin==='object'?o.fin:{fin:'gloss',fm:0,fr:40,fc:0};doc.paintFin=o.paintFin&&typeof o.paintFin==='object'?o.paintFin:{fin:'base',fm:0,fr:40,fc:0};doc.fonts=[];doc.clearBase=!!o.clearBase;doc.wheel=o.wheel||null;doc.wheelFin=o.wheelFin||{fin:'orig',fm:0,fr:40,fc:0};if(Array.isArray(o.team))doc.team=o.team.map(c=>typeof c==='string'?c:'#808080');teamUI();
  for(const id in o.assets||{}){if(id.startsWith('font:'))addFont(id.slice(5),o.assets[id]);else if(doc.layers.some(l=>l.type==='image'&&l.src===id))loadImg(id)}
  nid=Math.max(nid,idFloor());setSels([]);
  $('#baseC').value=C(doc.base);$('#wheelC').value=doc.wheel||'#ffffff';$('#sizeS').textContent=S+' × '+S;carUI();hist=[];hi=-1;commit(sync);fit();
@@ -1733,8 +1734,8 @@ function ui(){
 const num=(k,l,step=1)=>`<label>${l}<input type="number" data-k="${k}" step="${step}"></label>`;
 const openSec=new Set(['pat']);
 const sec=(id,title,body)=>`<details data-sec="${id}" ${openSec.has(id)?'open':''}><summary>${title}</summary><div class="f">${body}</div></details>`;
-function finUI(o,allowBase,label='Finish'){
- const opts=(allowBase?'<option value="base">Same as base paint</option>':'')+Object.entries(PRESETS).map(([k,v])=>`<option value="${k}">${v[0]}</option>`).join('')+'<option value="custom">Custom…</option>';
+function finUI(o,allowBase,label='Finish',baseText='Same as paint finish'){
+ const opts=(allowBase?`<option value="base">${baseText}</option>`:'')+Object.entries(PRESETS).map(([k,v])=>`<option value="${k}">${v[0]}</option>`).join('')+'<option value="custom">Custom…</option>';
  let h=`<label class="w" title="How shiny or metallic it looks in the sim">${label}<select data-k="fin">${opts}</select></label>`;
  if(o.fin==='custom')h+=`<label>Metallic<input type="number" data-k="fm" min="0" max="255"></label><label>Roughness<input type="number" data-k="fr" min="0" max="255"></label><label>Clearcoat<input type="number" data-k="fc" min="0" max="255"></label><label>Preview<span style="height:38px;border-radius:7px;border:1px solid var(--line);background:${specColor(o)}"></span></label>`;
  return h;
@@ -1824,7 +1825,7 @@ function qbarUI(){
  const multi=sels.length>1,L=sel,shape=!multi&&!noFill(L),anyShape=sels.some(l=>!noFill(l));
  let h='';
  if(multi?anyShape:shape)h+=`<input type="color" data-q="fill" value="${esc(C(L[colKey(L)])||'#000000')}" title="Color">${doc.team.map((c,i)=>`<button class="chip team" data-qc="@${i+1}" title="Team color: ${TEAMN[i]}" style="background:${esc(c)}"></button>`).join('')}<span class="sep"></span>`;
- if(!multi)h+=`<select data-q="fin" title="Finish">${'<option value="base">Base finish</option>'+Object.entries(PRESETS).map(([k,v])=>`<option value="${k}" ${L.fin===k?'selected':''}>${v[0]}</option>`).join('')}${L.fin==='custom'?'<option value="custom" selected>Custom</option>':''}</select>`;
+ if(!multi)h+=`<select data-q="fin" title="Finish">${'<option value="base">Paint finish</option>'+Object.entries(PRESETS).map(([k,v])=>`<option value="${k}" ${L.fin===k?'selected':''}>${v[0]}</option>`).join('')}${L.fin==='custom'?'<option value="custom" selected>Custom</option>':''}</select>`;
  const oneGroup=multi&&sels[0].group&&doc.groups[sels[0].group]&&sels.every(l=>l.group===sels[0].group);
  if(multi&&!oneGroup)h+=`<button class="btn" data-qo="group" title="Keep these together (Ctrl+G)">Group</button>`;
  h+=`<button class="btn" data-qo="mirror" title="Put a copy on the other side of the car">Mirror</button><button class="btn" data-qo="dup" title="Duplicate">Copy</button><button class="btn danger" data-qo="del" title="Delete" aria-label="Delete">✕</button>`;
@@ -2154,6 +2155,8 @@ function toolNotes(){
 document.querySelectorAll('[data-tool]').forEach(b=>b.addEventListener('click',()=>setTool(b.dataset.tool)));
 $('#bFin').innerHTML=Object.entries(PRESETS).map(([k,v])=>`<option value="${k}">${v[0]}</option>`).join('');$('#bFin').value=brush.fin;
 $('#bFin').addEventListener('change',e=>{brush.fin=e.target.value});
+$('#bPFin').innerHTML='<option value="base">Paint finish</option>'+Object.entries(PRESETS).map(([k,v])=>`<option value="${k}">${v[0]}</option>`).join('');$('#bPFin').value=brush.pfin;
+$('#bPFin').addEventListener('change',e=>{brush.pfin=e.target.value});
 $('#bErase').addEventListener('change',e=>{brush.back=e.target.value==='back'});
 function sizeFrom(v){return Math.max(1,Math.round(Math.exp(v/1000*Math.log(800))))}
 function sizeUI(){$('#bSize').value=Math.round(Math.log(brush.size)/Math.log(800)*1000);$('#bSizeV').textContent=brush.size+' px'}
@@ -2213,9 +2216,9 @@ function startStroke(dx,dy,pr=1){
   stroke={L,mask:true,base:cur,live,sb,lx:dx,ly:dy,lp:pr,erase:brush.back};L._mlive=live;stamp(dx,dy,pr);rebuild();return true;
  }
  const want=tool==='finbrush';
- if(!(L&&L.type==='paint'&&(tool==='eraser'||!!L.specOnly===want))){
+ if(!(L&&L.type==='paint'&&(tool==='eraser'||!!L.specOnly===want)&&(tool!=='brush'||brush.pfin==='base'||L.fin===brush.pfin))){
   if(tool==='eraser'){toast('Pick a layer in the list to erase on.');return false}
-  L=base('paint',want?{name:'Finish layer',specOnly:true,x:S/2,y:S/2,w:S,h:S,src:null}:{name:tool==='clone'?'Clone layer':'Brush layer',x:S/2,y:S/2,w:S,h:S,src:null});const i=sel&&!want?doc.layers.indexOf(sel):-1;doc.layers.splice(i>=0?i+1:doc.layers.length,0,L);setSels([L]);ui();
+  L=base('paint',want?{name:'Finish layer',specOnly:true,x:S/2,y:S/2,w:S,h:S,src:null}:{name:tool==='clone'?'Clone layer':'Brush layer',x:S/2,y:S/2,w:S,h:S,src:null,fin:tool==='brush'?brush.pfin:'base'});const i=sel&&!want?doc.layers.indexOf(sel):-1;doc.layers.splice(i>=0?i+1:doc.layers.length,0,L);setSels([L]);ui();
  }
  if(L.locked||L.hidden){toast('That brush layer is locked or hidden.');return false}
  bake(L);const sb=scratchCanvas(),live=liveCanvas();
@@ -2655,18 +2658,11 @@ cv.addEventListener('pointermove',e=>{
  if(drag.mode==='pinch'){if(pts.size<2)return;const[a,b]=[...pts.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);view.z=Math.min(8,Math.max(.03,drag.z0*d/drag.d0));anchorAt((a[0]+b[0])/2,(a[1]+b[1])/2,drag.m[0],drag.m[1]);draw();return}
  moveAt(e,p[0],p[1]);
 });
-let rawDrawn=0;
 $('#bStdRes').checked=stdRes;$('#bStdRes').addEventListener('change',e=>{try{localStorage.setItem('graphica-brushres',e.target.checked?'1':'0')}catch(x){}toast(e.target.checked===stdRes?(stdRes?'Lighter brush layers are on.':'Lighter brush layers are off.'):'Close and open Graphica again to '+(e.target.checked?'use lighter':'go back to full-resolution')+' brush layers.')});
-$('#bLowLat').checked=lowLat;$('#bLowLat').addEventListener('change',e=>{try{localStorage.setItem('graphica-lowlat',e.target.checked?'1':'0')}catch(x){}toast(e.target.checked===lowLat?(lowLat?'Low-latency brush is on.':'Low-latency brush is off.'):'Close and open Graphica again to '+(e.target.checked?'turn on':'turn off')+' the low-latency brush.')});
-if(lowLat&&'onpointerrawupdate' in window)cv.addEventListener('pointerrawupdate',e=>{
- if(!drag||drag.mode!=='brush'||!stroke||map3d||!pts.has(e.pointerId))return;stroke.raw=true;
- const evs=e.getCoalescedEvents?e.getCoalescedEvents():[];for(const ce of evs.length?evs:[e]){const[cx,cy]=s2d(...pos(ce));strokeTo(cx,cy,pressOf(ce),true)}
- if(!stroke.direct)rebuild();const n=performance.now();if(n-rawDrawn>=6){rawDrawn=n;drawNow()}else draw();
-});
 function moveAt(e,sx,sy){
  const[dx,dy]=s2d(sx,sy),L=sel;
  if(drag.mode==='pan'){view.x=drag.vx+sx-drag.sx;view.y=drag.vy+sy-drag.sy;draw();return}
- if(drag.mode==='brush'){if(stroke&&stroke.raw)return;if(stroke){const evs=e.getCoalescedEvents?e.getCoalescedEvents():[];for(const ce of evs.length?evs:[e]){const[cx,cy]=s2d(...pos(ce));strokeTo(cx,cy,pressOf(ce),true)}stroke.direct?draw():rebuild()}return}
+ if(drag.mode==='brush'){if(stroke){const evs=e.getCoalescedEvents?e.getCoalescedEvents():[];for(const ce of evs.length?evs:[e]){const[cx,cy]=s2d(...pos(ce));strokeTo(cx,cy,pressOf(ce),true)}stroke.direct?draw():rebuild()}return}
  if(drag.mode==='grad'){if(stroke)moveGrad(dx,dy,e.shiftKey);return}
  if(drag.mode==='marq'){marq.x1=sx;marq.y1=sy;const x0=Math.min(marq.x0,sx),x1=Math.max(marq.x0,sx),y0=Math.min(marq.y0,sy),y1=Math.max(marq.y0,sy);
   const inside=doc.layers.filter(l=>{if(l.hidden||l.locked||fixed(l))return false;const[cx,cy]=d2s(l.x,l.y);return cx>=x0&&cx<=x1&&cy>=y0&&cy<=y1});
@@ -2978,16 +2974,21 @@ function baseOff(){$('#baseC').disabled=!!doc.clearBase;$('#baseChips').style.op
 function carUI(){
  const B=$('#baseFin');B.innerHTML=finUI(doc.fin,false).replace('>Finish<','>Base finish<');
  for(const el of B.querySelectorAll('[data-k]'))el.value=doc.fin[el.dataset.k];
+ const PF=$('#paintFin');PF.innerHTML=finUI(doc.paintFin,true,'Paint finish','Same as base finish');
+ for(const el of PF.querySelectorAll('[data-k]'))el.value=doc.paintFin[el.dataset.k];
  const WF=$('#wheelFin');if(!WHEEL_FINS[doc.wheelFin.fin])doc.wheelFin.fin='orig';WF.innerHTML=`<label class="w" title="How shiny or metallic the rims look">Wheel finish<select data-k="fin">${Object.entries(WHEEL_FINS).map(([k,v])=>`<option value="${k}">${v[0]}</option>`).join('')}</select></label>`;
  for(const el of WF.querySelectorAll('[data-k]'))el.value=doc.wheelFin[el.dataset.k];
  $('#clearBase').checked=$('#baseClear').checked=!!doc.clearBase;baseOff();exportUI();
 }
 function onBaseFin(e,done){const k=e.target.dataset.k;if(!k)return;let v=e.target.value;if(k!=='fin'){v=Math.max(0,Math.min(255,Math.round(+v||0)))}if(k==='fin'&&!done)return;doc.fin[k]=v;draw();if(k==='fin'){carUI();props()}if(done)commit()}
+function onPaintFin(e,done){const k=e.target.dataset.k;if(!k)return;let v=e.target.value;if(k!=='fin'){v=Math.max(0,Math.min(255,Math.round(+v||0)))}if(k==='fin'&&!done)return;doc.paintFin[k]=v;draw();if(k==='fin'){carUI();props()}if(done)commit()}
 function onWheelFin(e,done){const k=e.target.dataset.k;if(!k)return;let v=e.target.value;if(k!=='fin'){v=Math.max(0,Math.min(255,Math.round(+v||0)))}if(k==='fin'&&!done)return;doc.wheelFin[k]=v;draw();if(k==='fin')carUI();if(done)commit()}
 $('#wheelFin').addEventListener('input',e=>onWheelFin(e,false));
 $('#wheelFin').addEventListener('change',e=>onWheelFin(e,true));
 $('#baseFin').addEventListener('input',e=>onBaseFin(e,false));
 $('#baseFin').addEventListener('change',e=>onBaseFin(e,true));
+$('#paintFin').addEventListener('input',e=>onPaintFin(e,false));
+$('#paintFin').addEventListener('change',e=>onPaintFin(e,true));
 for(const id of['clearBase','baseClear'])$('#'+id).addEventListener('change',e=>{doc.clearBase=e.target.checked;$('#clearBase').checked=$('#baseClear').checked=doc.clearBase;baseOff();if(doc.clearBase)$('#alpha32').checked=true;saveOpts();commit();exportUI();draw()});
 const OPT_IDS=['cust','owner','numPaint','specOn','alpha32','carDir'];
 function saveOpts(){try{const o={};for(const id of OPT_IDS){const el=$('#'+id);o[id]=el.type==='checkbox'?el.checked:el.value}localStorage.setItem('liveryshop-opts',JSON.stringify(o))}catch(e){}}
@@ -3223,7 +3224,7 @@ async function start3d(){
  try{if(!window.THREE)await loadScript('three-boot.js',true);if(!window.LiveryPaint3D)await loadScript('paint3d.js')}catch(e){toast('The 3D view could not start.');return null}
  const opt=k=>[...$('#carDir').options].find(o=>o.value===k);
  v3=LiveryPaint3D({layerMenu:(x,y,L)=>layerMenu(x,y,L),stage,S:()=>S,get PR(){return PR},paintHi:(c,mode)=>{RS=PR;try{c.setTransform(PR,0,0,PR,0,0);paint(c,mode)}finally{RS=1}},doc,tpl,paint,drawTpl,corners,hit,brush,BRUSH_TOOLS,SCALED,kv,toast,paintPending:()=>tplSettling>0||autoTplDue,
-  sels:()=>sels,setSels,selectLayer,toggle,ui,draw,sync,commit,tool:()=>tool,space:()=>space,finView:()=>finView,finish:()=>finVals(doc.fin),
+  sels:()=>sels,setSels,selectLayer,toggle,ui,draw,sync,commit,tool:()=>tool,space:()=>space,finView:()=>finView,finish:()=>finVals(doc.fin),paintSpec:(c,size)=>{tintCap=size;try{paint(c,'spec')}finally{tintCap=4096}},
   startStroke,strokeClip,strokeTo,strokeJump,endStroke,strokeBox,dragBox,penBox,areaBox,shapeDrag,strokeEndBox,bucketFill,areaWand,pressOf,down3d,move3d,up3d,dbl3d:dblAt,overlay3d,saveFile,showRender,savePicture,gpuStuck:()=>{if(HOST)HOST.postMessage({type:'gpu-stuck'})},pickAt,fixed,combineArea,seenCanvas,areaOp,cloneAt:(x,y)=>{cloneSrc=[x,y];cloneOff=null;toolNotes();draw();toast('Copy-from spot set. Now paint where the copy goes.')},set3d:on=>setView(on?'3d':'2d'),paintCan,link:showLink,
   asset:id=>assets[id],addAsset:url=>{const id='a'+nid++;assets[id]=url;return id},
   carrierOf:projCarrier,modelReady:()=>{props();projSoon()},
@@ -3491,12 +3492,12 @@ function setupDone(){try{localStorage.setItem('liveryshop-setup','1')}catch(e){}
 async function startBlank(){
  const kept=doc.layers.some(l=>!l.tpl);if(kept&&!await saveVersion('','Kept when you started a new design','new')){toast('Could not back up your current design, so nothing was changed. Use Save to a file in My designs first.');return}
  const car=$('#carDir').value,tplKeep=doc.layers.filter(l=>l.tpl&&(l.tcar===car||!l.tcar&&tpl.car===car)),groups={};for(const l of tplKeep)if(l.group&&doc.groups[l.group])groups[l.group]=doc.groups[l.group];
- doc.base='#f2f2f2';doc.fin={fin:'gloss',fm:0,fr:40,fc:0};doc.clearBase=false;doc.wheel=null;doc.wheelFin={fin:'orig',fm:0,fr:40,fc:0};$('#wheelC').value='#ffffff';doc.layers=tplKeep;doc.groups=groups;doc.guides=[];
+ doc.base='#f2f2f2';doc.fin={fin:'gloss',fm:0,fr:40,fc:0};doc.paintFin={fin:'base',fm:0,fr:40,fc:0};doc.clearBase=false;doc.wheel=null;doc.wheelFin={fin:'orig',fm:0,fr:40,fc:0};$('#wheelC').value='#ffffff';doc.layers=tplKeep;doc.groups=groups;doc.guides=[];
  startPattern();setSels([]);$('#baseC').value=C(doc.base);commit();fit();
  toast(kept?'Your previous design is kept in My designs.':'Ready. Add shapes, numbers, sponsors and logos from the left.');
 }
 function startDesign(id){
- doc.base='@1';doc.fin={fin:'gloss',fm:0,fr:40,fc:0};
+ doc.base='@1';doc.fin={fin:'gloss',fm:0,fr:40,fc:0};doc.paintFin={fin:'base',fm:0,fr:40,fc:0};
  if(id[0]==='p'){const t=tpl.layers[+id.slice(1)];if(t){const aid='a'+nid++;assets[aid]=t.canvas.toDataURL('image/png');const im=new Image();im.onload=()=>{draw();ui()};im.src=assets[aid];imgs[aid]=im;
   doc.layers=[base('image',{name:'iRacing pattern',src:aid,recolor:true,x:t.left+t.canvas.width/2,y:t.top+t.canvas.height/2,w:t.canvas.width,h:t.canvas.height,locked:true})]}}
  else doc.layers=STARTERS.find(s=>s.id===id).make();
@@ -3644,7 +3645,7 @@ function sampleDesign(){
  const k=S/2048,num=make('number'),speed=make('speed');
  num.forEach(L=>{L.x=S*.27;L.y=S*.24});
  speed.forEach(L=>{L.x+=S*.2;L.y+=S*.16});
- doc.base='@1';doc.fin={fin:'gloss',fm:0,fr:40,fc:0};
+ doc.base='@1';doc.fin={fin:'gloss',fm:0,fr:40,fc:0};doc.paintFin={fin:'base',fm:0,fr:40,fc:0};
  doc.layers=[
   at(base('rect',{name:'Lower band',fill:'@2'}),{x:S/2,y:S*.84,w:S,h:S*.32}),
   at(make('stripe'),{name:'Wide stripe',x:S*.5,y:S*.6,w:S*1.3,h:150*k,fill:'@3'}),
@@ -3741,7 +3742,7 @@ $('#stRes').addEventListener('click',async e=>{
 async function clearForNew(k){
  closeStart();
  const kept=doc.layers.length>0;if(kept&&!await saveVersion('','Kept when you started a new design','new')){toast('Could not back up your current design, so nothing was changed. Use Save to a file in My designs first.');return false}
- doc.base='#f2f2f2';doc.fin={fin:'gloss',fm:0,fr:40,fc:0};doc.clearBase=false;doc.wheel=null;doc.wheelFin={fin:'orig',fm:0,fr:40,fc:0};$('#wheelC').value='#ffffff';doc.layers=[];doc.groups={};doc.guides=[];
+ doc.base='#f2f2f2';doc.fin={fin:'gloss',fm:0,fr:40,fc:0};doc.paintFin={fin:'base',fm:0,fr:40,fc:0};doc.clearBase=false;doc.wheel=null;doc.wheelFin={fin:'orig',fm:0,fr:40,fc:0};$('#wheelC').value='#ffffff';doc.layers=[];doc.groups={};doc.guides=[];
  if(tpl.car!==k){tpl.layers=[];tpl.fileName='';tpl.car=null;tpl.spots=[];$('#tplName').textContent='';spotUI()}
  hist=[];hi=-1;setSels([]);$('#baseC').value=C(doc.base);carUI();commit(false);fit();
  if(kept)toast('Your previous design is kept in My designs.');

@@ -30,6 +30,8 @@ public sealed class AppConfig
 
     public UpdateSettings Updates { get; set; } = new();
 
+    public ErrorReportSettings ErrorReports { get; set; } = new();
+
     public PerformanceSettings Performance { get; set; } = new();
 
     public ActionHotkeys Hotkeys { get; set; } = new();
@@ -83,6 +85,12 @@ public sealed class ActionHotkeys
 
 public enum UpdateCheck { OnStart, Daily, Weekly, Manual }
 
+public sealed class ErrorReportSettings
+{
+    public string? Address { get; set; }
+    public string? Key { get; set; }
+}
+
 public sealed class UpdateSettings
 {
     public bool AutoInstall { get; set; } = true;
@@ -113,6 +121,7 @@ public readonly struct AppTheme : IEquatable<AppTheme>
 
     public static readonly AppTheme Custom = new("CustomTheme");
     public static readonly AppTheme Teams = new("Teams");
+    public static readonly AppTheme Classic = new("Classic");
     public static readonly AppTheme Tecnica = new("Tecnica");
     public static readonly AppTheme Velocita = new("Velocita");
 
@@ -213,7 +222,14 @@ public sealed class UiSettings
 
     public bool HomeOfferOff { get; set; }
 
+    public List<string> SpotlightsSeen { get; set; } = new();
+
     public AppTheme Theme { get; set; } = AppTheme.Glow;
+
+    public static void DropClassicTheme(UiSettings ui)
+    {
+        if (ui.Theme == AppTheme.Classic) ui.Theme = AppTheme.Glow;
+    }
 
     public CustomThemeSettings OledCustom { get; set; } = new();
 

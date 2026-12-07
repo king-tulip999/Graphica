@@ -119,7 +119,7 @@
   const adv = section('brushAdv', 'Advanced', null, 'nxIn nxAdv'), advF = el('div', 'f');
   adv.open = true; adv.querySelector('summary').addEventListener('click', e => e.preventDefault());
   adv.querySelector('.nxSB').append(advF);
-  for (const id of ['bFlow', 'bSpace', 'bPress', 'bLowLat', 'bStdRes']) { const l = q('#' + id)?.closest('label'); if (l) advF.append(l); }
+  for (const id of ['bFlow', 'bSpace', 'bPress', 'bStdRes']) { const l = q('#' + id)?.closest('label'); if (l) advF.append(l); }
   (q('#brushNote') ? q('#brushNote').before(adv) : brushBox.append(adv));
   body.append(brushBox, q('#areaBox'), q('#penNote'), q('#lineNote'), selHint);
 
@@ -552,7 +552,7 @@
     const Q = q('#qbar'); if (Q.classList.contains('hidden')) return;
     const b = s => Q.querySelector(`[data-qo="${s}"]`);
     const sel = Q.querySelector('select'), grp = b('group'), mir = b('mirror'), dup = b('dup'), del = b('del');
-    if (sel) { sel.title = 'Finish: how shiny or metallic it looks'; const o = sel.querySelector('option[value=base]'); if (o) o.textContent = 'Base finish'; }
+    if (sel) { sel.title = 'Finish: how shiny or metallic it looks'; const o = sel.querySelector('option[value=base]'); if (o) o.textContent = 'Paint finish'; }
     if (grp) { grp.innerHTML = IC.group + 'Group'; grp.title = 'Group: keep these together (Ctrl+G)'; }
     if (mir) { mir.innerHTML = IC.mirX + 'Mirror'; mir.title = 'Mirror copy: put a copy on the other side of the car (M)'; }
     if (dup) { dup.innerHTML = IC.dup; dup.classList.add('nxIB'); dup.title = 'Duplicate (Ctrl+D)'; dup.setAttribute('aria-label', 'Duplicate'); }

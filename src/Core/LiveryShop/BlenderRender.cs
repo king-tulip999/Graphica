@@ -25,7 +25,7 @@ internal static class BlenderRender
 
     public static bool Busy => Volatile.Read(ref _busy) != 0;
 
-    private static readonly string[] BuiltInScenes = ["studio", "space"];
+    private static readonly string[] BuiltInScenes = ["studio", "space", "car"];
 
     public static bool IsBuiltInScene(JsonElement job) =>
         job.TryGetProperty("scene", out var scene) && scene.ValueKind == JsonValueKind.String && BuiltInScenes.Contains(scene.GetString());
@@ -136,7 +136,7 @@ internal static class BlenderRender
         }
     }
 
-    public static async Task<byte[]> RenderAsync(BlenderInstall blender, JsonElement job, byte[] car, byte[]? scene, byte[] livery, Action<string> status, CancellationToken token)
+    public static async Task<byte[]> RenderAsync(BlenderInstall blender, JsonElement job, byte[] car, byte[]? scene, byte[] livery, Action<string> status, CancellationToken token, string? saveTo = null)
     {
         if (Interlocked.Exchange(ref _busy, 1) != 0) throw new InvalidOperationException("Blender is already rendering a picture.");
         string dir = Path.Combine(Path.GetTempPath(), "Graphica render " + Guid.NewGuid().ToString("N")[..8]);
@@ -155,6 +155,7 @@ internal static class BlenderRender
             node["livery"] = liveryPath;
             node["output"] = output;
             node["status"] = statusPath;
+            if (saveTo is not null) node["save"] = saveTo;
             node["width"] = Math.Clamp(node["width"]?.GetValue<int>() ?? 1920, 64, 7680);
             node["height"] = Math.Clamp(node["height"]?.GetValue<int>() ?? 1080, 64, 7680);
             node["samples"] = Math.Clamp(node["samples"]?.GetValue<int>() ?? 128, 1, 4096);
@@ -175,7 +176,8 @@ internal static class BlenderRender
             if (!await RunAsync(blender.Exe, [.. open, "--python", scriptPath, "--", jobPath], TimeSpan.FromMinutes(30), Tick, token))
                 throw new InvalidOperationException("Blender couldn't be started. Check that Blender 4.2 or newer is installed, then try again.");
             for (int i = 0; i < 20 && !File.Exists(output) && !last.StartsWith("error", StringComparison.Ordinal); i++) { await Task.Delay(250, token); Tick(); }
-            if (File.Exists(output)) return await File.ReadAllBytesAsync(output, token);
+            if (saveTo is not null && File.Exists(saveTo) && last == "done") return [];
+            if (saveTo is null && File.Exists(output)) return await File.ReadAllBytesAsync(output, token);
             throw new InvalidOperationException(last.StartsWith("error", StringComparison.Ordinal)
                 ? "Blender stopped with an error: " + last[5..].Trim()
                 : "Blender closed without making the picture.");
@@ -189,6 +191,15 @@ internal static class BlenderRender
             }
             Volatile.Write(ref _busy, 0);
         }
+    }
+
+    // Opens a saved .blend in Blender's normal window; not tied to Graphica, so it stays open.
+    public static bool OpenInBlender(BlenderInstall blender, string blend)
+    {
+        if (!External.Allowed("Blender")) return false;
+        var info = new ProcessStartInfo(blender.Exe) { UseShellExecute = false };
+        info.ArgumentList.Add(blend);
+        return Process.Start(info) is not null;
     }
 
     private static void SweepOldRenders()

@@ -576,6 +576,36 @@ def room_finishes():
                 apply_room_finish(mat, look, vertical)
 
 
+def paint_finish(mat, node, tex, image):
+    nt = mat.node_tree
+    spec = nt.nodes.new('ShaderNodeTexImage')
+    spec.image = image
+    spec.location = tex.location.x, tex.location.y - 300
+    uv = tex.inputs['Vector'].links
+    if uv:
+        nt.links.new(uv[0].from_socket, spec.inputs['Vector'])
+    split = nt.nodes.new('ShaderNodeSeparateColor')
+    nt.links.new(spec.outputs['Color'], split.inputs['Color'])
+
+    def op(op, a, b, clamp=False):
+        n = nt.nodes.new('ShaderNodeMath')
+        n.operation = op
+        n.use_clamp = clamp
+        for i, v in enumerate((a, b)):
+            if isinstance(v, (int, float)):
+                n.inputs[i].default_value = v
+            else:
+                nt.links.new(v, n.inputs[i])
+        return n.outputs['Value']
+
+    nt.links.new(split.outputs['Red'], node.inputs['Metallic'])
+    nt.links.new(op('MAXIMUM', split.outputs['Green'], 0.04), node.inputs['Roughness'])
+    if 'Coat Weight' in node.inputs:
+        shine = op('SUBTRACT', 1.4, op('MULTIPLY', split.outputs['Green'], 255.0 / 90.0), clamp=True)
+        coat = op('MULTIPLY', op('SUBTRACT', 1.0, split.outputs['Blue']), shine)
+        nt.links.new(op('MULTIPLY', coat, 0.5), node.inputs['Coat Weight'])
+
+
 def finish_wheel(mat, node, tex, mask, finish):
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
     masked = nodes.new('ShaderNodeTexImage')
@@ -1077,6 +1107,41 @@ def build_space(scene):
         holder.rotation_euler = d.to_track_quat('Z', 'Y').to_euler()
 
 
+def save_car(scene, parts):
+    # "Open car in Blender": the car with its finished materials, under one empty to move it by,
+    # every picture packed in so the .blend works after the temp folder is gone.
+    status('saving')
+    holder = bpy.data.objects.new('Graphica Car', None)
+    holder.empty_display_type = 'ARROWS'
+    holder.empty_display_size = 1.5
+    group = bpy.data.collections.new('Graphica Car')
+    scene.collection.children.link(group)
+    group.objects.link(holder)
+    for o in parts:
+        for c in list(o.users_collection):
+            c.objects.unlink(o)
+        group.objects.link(o)
+        if o.parent is None:
+            keep = o.matrix_world.copy()
+            o.parent = holder
+            o.matrix_world = keep
+    world = scene.world or bpy.data.worlds.new('World')
+    scene.world = world
+    world.use_nodes = True
+    bg = world.node_tree.nodes.get('Background')
+    if bg is not None:
+        bg.inputs['Color'].default_value = (0.8, 0.8, 0.8, 1)
+        bg.inputs['Strength'].default_value = 1.0
+    for image in bpy.data.images:
+        if image.source == 'FILE' and not image.packed_file:
+            try:
+                image.pack()
+            except RuntimeError:
+                pass
+    bpy.ops.wm.save_as_mainfile(filepath=JOB['save'], compress=True)
+    status('done')
+
+
 def main():
     scene = bpy.context.scene
     status('device ' + gpu(scene))
@@ -1111,6 +1176,9 @@ def main():
                 c = node.inputs['Color'].default_value
                 node.inputs['Color'].default_value = (c[0] * mat_tint.x, c[1] * mat_tint.y, c[2] * mat_tint.z, c[3])
 
+    if JOB.get('save'):
+        for o in list(bpy.data.objects):
+            bpy.data.objects.remove(o, do_unlink=True)
     if JOB.get('scene') == 'studio':
         build_studio(scene)
     elif JOB.get('scene') == 'space':
@@ -1142,6 +1210,14 @@ def main():
         pass
     livery = bpy.data.images.load(JOB['livery'])
     finish = JOB['finish']
+    finish_map = None
+    if JOB.get('finishMap'):
+        import base64
+        path = os.path.join(os.path.dirname(os.path.abspath(ARGS[0])), 'finish.png')
+        with open(path, 'wb') as f:
+            f.write(base64.b64decode(JOB['finishMap']))
+        finish_map = bpy.data.images.load(path)
+        finish_map.colorspace_settings.name = 'Non-Color'
     body_glass = bool(JOB.get('bodyGlass'))
     kinds = {}
     for kind in ('cut', 'glass', 'body'):
@@ -1173,6 +1249,8 @@ def main():
                 if 'Specular IOR Level' in node.inputs:
                     node.inputs['Specular IOR Level'].default_value = 0.0
                     node.inputs['Coat Roughness'].default_value = 0.06
+                if finish_map is not None:
+                    paint_finish(mat, node, tex, finish_map)
                 if body_glass and original is not None:
                     see_through(mat, node, original, 0.5)
             elif original is not None:
@@ -1195,6 +1273,9 @@ def main():
     data.clip_end = 500
     scene.camera = camera
 
+    if JOB.get('save'):
+        save_car(scene, added + mirrors)
+        return
     glow(scene)
     status('rendering')
     bpy.app.handlers.render_stats.append(on_stats)

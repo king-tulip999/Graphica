@@ -21,7 +21,7 @@ internal sealed class TabRow : Panel
         TightestWidth = fixedWidth + 2 * TightestPad * tabs.Count;
         if (!double.IsInfinity(available.Width))
         {
-            double pad = Math.Floor(Math.Clamp((available.Width - fixedWidth) / (2 * tabs.Count), TightestPad, _widestPad));
+            double pad = Math.Floor(Math.Clamp((available.Width - fixedWidth) / (2 * tabs.Count), TightestPad, Math.Max(TightestPad, _widestPad)));
             foreach (var tab in tabs)
             {
                 if (tab.Padding.Left == pad) continue;
@@ -30,16 +30,43 @@ internal sealed class TabRow : Panel
             }
         }
         double width = tabs.Sum(t => t.DesiredSize.Width), height = tabs.Max(t => t.DesiredSize.Height);
-        return new Size(double.IsInfinity(available.Width) ? width : Math.Min(width, available.Width), height);
+        if (double.IsInfinity(available.Width)) return new Size(width, height);
+        var rows = Rows(available.Width);
+        double roomiest = fixedWidth + 2 * Math.Max(TightestPad, _widestPad) * tabs.Count;
+        return new Size(Math.Min(Math.Max(width, roomiest), available.Width), height * rows.Count);
+    }
+
+    private List<List<UIElement>> Rows(double limit)
+    {
+        var rows = new List<List<UIElement>> { new() };
+        double x = 0;
+        foreach (UIElement child in InternalChildren)
+        {
+            double w = child.DesiredSize.Width;
+            if (rows[^1].Count > 0 && x + w > limit + 0.5)
+            {
+                rows.Add(new());
+                x = 0;
+            }
+            rows[^1].Add(child);
+            x += w;
+        }
+        return rows;
     }
 
     protected override Size ArrangeOverride(Size final)
     {
-        double x = 0;
-        foreach (UIElement child in InternalChildren)
+        var rows = Rows(final.Width);
+        double rowHeight = rows.Count == 0 ? 0 : final.Height / rows.Count;
+        for (int r = 0; r < rows.Count; r++)
         {
-            child.Arrange(new Rect(x, 0, child.DesiredSize.Width, final.Height));
-            x += child.DesiredSize.Width;
+            double used = rows[r].Sum(c => c.DesiredSize.Width);
+            double x = HorizontalAlignment == HorizontalAlignment.Stretch ? Math.Max(0, Math.Floor((final.Width - used) / 2)) : 0;
+            foreach (var child in rows[r])
+            {
+                child.Arrange(new Rect(x, r * rowHeight, child.DesiredSize.Width, rowHeight));
+                x += child.DesiredSize.Width;
+            }
         }
         return final;
     }

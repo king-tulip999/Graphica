@@ -11,6 +11,8 @@ internal sealed class LaunchLights : Adorner
     private const int Count = 5;
     private const double Size = 13, Gap = 6, StepMs = 130, HoldMs = 260;
 
+    public const double TotalMs = Count * StepMs + HoldMs + 260;
+
     private int _lit;
 
     private LaunchLights(UIElement brand) : base(brand) => IsHitTestVisible = false;

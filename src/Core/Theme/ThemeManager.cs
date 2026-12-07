@@ -254,6 +254,8 @@ internal static class ThemeManager
 
     public static CornerRadius Round(double radius) => new(Scaled(radius));
 
+    public static CornerRadius Unscaled(double radius) => new(radius);
+
     public static CornerRadius Round(double topLeft, double topRight, double bottomRight, double bottomLeft) =>
         new(Scaled(topLeft), Scaled(topRight), Scaled(bottomRight), Scaled(bottomLeft));
 

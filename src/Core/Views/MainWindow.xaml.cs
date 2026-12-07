@@ -1,4 +1,4 @@
-using System.ComponentModel;
+﻿using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -40,13 +40,20 @@ public partial class MainWindow : Window, IModalHost
         _app = app;
         InitializeComponent();
         Title = AppIdentity.DataName;
-        var tag = app.Demo ? (ScreenshotRunner.Active ? null : "Demo") : AppIdentity.DevBuild ? "Dev" : null;
+        var tag = app.Demo ? "Demo" : AppIdentity.DevBuild ? "Dev" : null;
         if (tag is not null)
         {
             var chip = Ui.Chip(tag);
-            chip.Margin = new Thickness(10, 0, 0, 0);
-            chip.VerticalAlignment = VerticalAlignment.Center;
-            Brand.Children.Add(chip);
+            chip.HorizontalAlignment = HorizontalAlignment.Center;
+            chip.VerticalAlignment = VerticalAlignment.Top;
+            chip.Margin = new Thickness(0, -20, 0, 0);
+            chip.IsHitTestVisible = false;
+            chip.RenderTransformOrigin = new Point(0.5, 0.5);
+            chip.RenderTransform = new TransformGroup { Children = { new ScaleTransform(0.66, 0.66), new RotateTransform(7), new TranslateTransform(18, -2) } };
+            chip.SetResourceReference(Border.BackgroundProperty, "AccentSoft");
+            chip.SetResourceReference(Border.BorderBrushProperty, "Accent");
+            Panel.SetZIndex(chip, 30);
+            TitleLeft.Children.Add(chip);
         }
         Nav.Picked += OpenNavItem;
         Nav.GroupsMoved += MoveNavGroups;
@@ -60,7 +67,9 @@ public partial class MainWindow : Window, IModalHost
         SizeChanged += (_, _) => FitScale();
         PageArea.SizeChanged += (_, _) => PlaceNav();
         TitleLeft.SizeChanged += (_, _) => PlaceNav();
-        Nav.SizeChanged += (_, _) => FitThemeLogo();
+        PageTools.SizeChanged += (_, _) => PlaceNav();
+        PageTools.IsVisibleChanged += (_, _) => PlaceNav();
+        CaptionButtons.SizeChanged += (_, _) => PlaceNav();
         Topmost = _app.Config.Ui.AlwaysOnTop;
         ApplySavedBounds();
         LocationChanged += (_, _) => RememberBounds();
@@ -96,9 +105,6 @@ public partial class MainWindow : Window, IModalHost
         SetupMinButton.Click += (_, _) => WindowState = WindowState.Minimized;
         SetupCloseButton.Click += (_, _) => Close();
         StateChanged += (_, _) => { OnStateChanged(); UpdatePageSensors(); UpdatePageActive(); ScheduleTrim(); };
-        TitleBar.SizeChanged += (_, _) => FitThemeLogo();
-        ThemeLogo.SizeChanged += (_, _) => FitThemeLogo();
-        Loaded += (_, _) => FitThemeLogo();
         SourceInitialized += (_, _) =>
         {
             FitToScale();
@@ -128,12 +134,24 @@ public partial class MainWindow : Window, IModalHost
         {
             if (_launched) return;
             _launched = true;
-            if (!SetupOpen) LaunchLights.Play(Brand);
+            if (SetupOpen) return;
+            LaunchLights.Play(Brand);
+            GlowWordmark(LaunchLights.TotalMs);
+            var intro = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(LaunchLights.TotalMs + 1800) };
+            intro.Tick += (_, _) => { intro.Stop(); _introDone = true; UpdateBadgeState(); };
+            intro.Start();
         };
+        Activated += (_, _) =>
+        {
+            if (_awaySince is { } away && Environment.TickCount64 - away > WordmarkAwayMs) GlowWordmark();
+            _awaySince = null;
+        };
+        Deactivated += (_, _) => _awaySince = Environment.TickCount64;
         Activated += (_, _) => Motion.SetWindowActive(true);
         Activated += (_, _) => IracingSetupDialog.Resume(this, _app);
         _app.Watcher.Stopped += process => IracingSetupDialog.SimClosed(this, _app, process);
         Deactivated += (_, _) => Motion.SetWindowActive(false);
+        PreviewMouseLeftButtonDown += (_, e) => _pressedAt = (e.GetPosition(this), Environment.TickCount64);
 
         Loaded += (_, _) =>
         {
@@ -142,10 +160,18 @@ public partial class MainWindow : Window, IModalHost
             PerfProbe.Mark("navigated");
             if (_app.Config.Ui.SetupPending) ShowSetup(firstRun: true);
             else if (_app.Updates.JustUpdated)
-                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => ChangelogDialog.Show(this, _app.Updates, _app.Updates.UpdatedFrom, justUpdated: true));
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => WhatsNew());
             else
                 Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () => _ = StartChecks());
         };
+    }
+
+    private Task WhatsNew()
+    {
+        Task Notes() => ChangelogDialog.Show(this, _app.Updates, _app.Updates.UpdatedFrom, justUpdated: true);
+        if (!WhatsNewSpotlight.Due(_app)) return Notes();
+        _app.Updates.MarkSeen();
+        return WhatsNewSpotlight.Show(this, _app);
     }
 
     private async Task StartChecks()
@@ -205,6 +231,7 @@ public partial class MainWindow : Window, IModalHost
         {
             page = _factories[key]();
             _pages[key] = page;
+            TerminalFx.TrackPage(page);
         }
         return page;
     }
@@ -248,6 +275,7 @@ public partial class MainWindow : Window, IModalHost
         BuildNavBar();
         Nav.Select(_current, CurrentSectioned?.CurrentSection);
         var tools = _current is not null && _pages.GetValueOrDefault(_current) is ITitleTools page ? page.TitleTools : null;
+        if (tools is { Parent: { } owner } && !ReferenceEquals(owner, PageTools)) tools = null;
         if (!ReferenceEquals(PageTools.Content, tools)) PageTools.Content = tools;
         PlaceNav();
     }
@@ -267,9 +295,41 @@ public partial class MainWindow : Window, IModalHost
 
     private void OpenNavItem(NavItem item)
     {
+        var clicked = System.Diagnostics.Stopwatch.StartNew();
+        bool firstOpen = !_pages.ContainsKey(item.Page);
+        if (firstOpen && _current is not null)
+        {
+            Nav.Select(item.Page, item.Section);
+            _openingPage = item;
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            {
+                if (!ReferenceEquals(_openingPage, item)) return;
+                _openingPage = null;
+                OpenNavItemNow(item, clicked, firstOpen);
+            });
+            return;
+        }
+        _openingPage = null;
+        OpenNavItemNow(item, clicked, firstOpen);
+    }
+
+    private NavItem? _openingPage;
+
+    private void OpenNavItemNow(NavItem item, System.Diagnostics.Stopwatch clicked, bool firstOpen)
+    {
         if (item.Section is { } section) OpenSection(item.Page, section);
         else Navigate(item.Page);
+        long built = clicked.ElapsedMilliseconds;
+        Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+        {
+            long settled = clicked.ElapsedMilliseconds;
+            if (settled >= SlowOpenMs && settled < SlowOpenCapMs)
+                App.LogNote($"Slow page open: {item.Title} ({item.Page}{(item.Section is { } s ? "/" + s : "")}{(firstOpen ? ", first time" : "")}) " +
+                    $"took {settled} {Units.Ms}, {built} {Units.Ms} of it building · {PcClass.Describe()}");
+        });
     }
+
+    internal const long SlowOpenMs = 1000, SlowOpenCapMs = 120_000;
 
     private void MoveNavGroups(IReadOnlyList<string> keys) => SetNavOrder(keys.ToList());
 
@@ -291,11 +351,17 @@ public partial class MainWindow : Window, IModalHost
         if (Math.Abs(TitleLeft.Margin.Left - (BrandInset + offset)) > 0.1)
         {
             TitleLeft.Margin = new Thickness(BrandInset + offset, TitleLeft.Margin.Top, 0, 0);
-            TitleRule.Margin = new Thickness(offset, 0, TitleRule.Margin.Right, 0);
+            if (!TitleRule.Solid) TitleRule.Margin = new Thickness(offset, 0, TitleRule.Margin.Right, 0);
         }
         double afterBrand = TitleLeft.Margin.Left + TitleLeft.ActualWidth + BrandGap;
-        Nav.Margin = new Thickness(Math.Max(body + Ui.HeaderIndent, afterBrand) - TitleNav.Lead, 0, 0, 0);
-        FitThemeLogo();
+        double right = 0;
+        if (Nav.Parent is FrameworkElement row)
+        {
+            FrameworkElement edge = PageTools.IsVisible ? PageTools : CaptionButtons;
+            double gap = PageTools.IsVisible ? 0 : PageTools.Margin.Right;
+            right = Math.Max(0, row.ActualWidth - edge.TranslatePoint(new Point(0, 0), row).X + gap);
+        }
+        Nav.Margin = new Thickness(Math.Max(body + Ui.HeaderIndent, afterBrand) - TitleNav.Lead, 2, right, 0);
     }
 
     internal SectionList? SectionsOf(string key)
@@ -377,6 +443,7 @@ public partial class MainWindow : Window, IModalHost
 
     private void Crossfade(FrameworkElement? from, FrameworkElement to)
     {
+        TerminalFx.PageShown(to);
         SettlePages();
         Motion.PageSettlesAt = 0;
         if (!Motion.Flourish || !PcClass.Effects || from is null || ReferenceEquals(from, to) || !ReferenceEquals(from.Parent, _pageHost))
@@ -397,6 +464,17 @@ public partial class MainWindow : Window, IModalHost
             StartCrossfade(from, to);
         };
         CompositionTarget.Rendering += _pendingFade;
+        var stalled = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(Motion.PageFadeMs + 600) };
+        stalled.Tick += (_, _) =>
+        {
+            stalled.Stop();
+            if (!ReferenceEquals(_arriving, to)) return;
+            bool neverDrew = _pendingFade is not null || RenderStall.Stuck(to);
+            SettlePages();
+            Motion.PageSettlesAt = 0;
+            if (neverDrew && OnScreen) RenderStall.Detected();
+        };
+        stalled.Start();
     }
 
     private void StartCrossfade(FrameworkElement from, FrameworkElement to)
@@ -412,6 +490,7 @@ public partial class MainWindow : Window, IModalHost
         to.Opacity = 1;
         to.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, time) { FillBehavior = FillBehavior.Stop });
         from.BeginAnimation(OpacityProperty, fadeOut);
+        PageCascade.Play(to);
     }
 
     private void SettlePages()
@@ -581,7 +660,7 @@ public partial class MainWindow : Window, IModalHost
 
     private void OnThemeChanging()
     {
-        if (_themeRebuildKey is null) _themeWiping = OnScreen && ThemeWipe.Begin(Root, ContentArea);
+        if (_themeRebuildKey is null) _themeWiping = OnScreen && ThemeWipe.Begin(Root, ContentArea, PressedIn(ContentArea));
     }
 
     private void OnThemeChanged()
@@ -1071,6 +1150,7 @@ public partial class MainWindow : Window, IModalHost
         WindowScale.Publish();
         double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX, zoom = WindowScale.Current;
         Hairline.Use(dpi * WindowScale.Banded);
+        WindowEdge.BorderThickness = Hairline.Edge(new Thickness(1), dpi, dpi);
         if (System.Windows.Shell.WindowChrome.GetWindowChrome(this) is { } chrome)
         {
             if (chrome.IsFrozen) System.Windows.Shell.WindowChrome.SetWindowChrome(this, chrome = (System.Windows.Shell.WindowChrome)chrome.Clone());
@@ -1179,15 +1259,93 @@ public partial class MainWindow : Window, IModalHost
     [DllImport("user32.dll", EntryPoint = "SetClassLongPtrW")]
     private static extern IntPtr SetClassLongPtr(IntPtr hwnd, int index, IntPtr value);
 
+    private Border? _updateSticker;
+    private bool _introDone;
+    private const string _stickerText = "> update_now";
+
+    private void ShowUpdateSticker(bool on)
+    {
+        if (_updateSticker is null)
+        {
+            var label = new TextBlock { Text = "> ", FontWeight = FontWeights.Bold, FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center };
+            label.SetResourceReference(TextBlock.ForegroundProperty, "AccentText");
+            var cursor = new System.Windows.Shapes.Rectangle { Width = 8, Height = 16, Margin = new Thickness(2, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            cursor.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "AccentText");
+            var blink = new DoubleAnimationUsingKeyFrames { RepeatBehavior = RepeatBehavior.Forever, Duration = TimeSpan.FromMilliseconds(1000) };
+            blink.KeyFrames.Add(new DiscreteDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+            blink.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(500))));
+            _updateSticker = new Border
+            {
+                Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { label, cursor } },
+                Height = 24, Padding = new Thickness(7, 0, 7, 0), BorderThickness = Hairline.Edges(),
+                Cursor = Cursors.Hand,
+            };
+            _updateSticker.SetResourceReference(Border.BackgroundProperty, "Bg");
+            _updateSticker.SetResourceReference(Border.BorderBrushProperty, "Accent");
+            var edge = new ColorAnimation { To = Colors.Transparent, Duration = TimeSpan.FromMilliseconds(500), AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever };
+            _updateSticker.MouseLeftButtonUp += (_, e) => { e.Handled = true; _ = _app.Updates.InstallAsync(); };
+            int typed = 0;
+            var typing = new DispatcherTimer(TimeSpan.FromMilliseconds(110), DispatcherPriority.Background, (_, _) =>
+            {
+                if (_updateSticker.Visibility != Visibility.Visible) return;
+                if (_app.Updates.State == UpdateState.Downloading) { label.Text = $"> updating {_app.Updates.Progress:0%}"; return; }
+                typed = (typed + 1) % (_stickerText.Length + 14);
+                label.Text = _stickerText[..Math.Min(typed, _stickerText.Length)];
+            }, Dispatcher);
+            bool stickerRunning = false;
+            void SyncSticker()
+            {
+                bool run = _updateSticker.IsVisible && WindowState != WindowState.Minimized;
+                if (run == stickerRunning) return;
+                stickerRunning = run;
+                if (run)
+                {
+                    cursor.BeginAnimation(UIElement.OpacityProperty, blink);
+                    if (_updateSticker.BorderBrush is SolidColorBrush b)
+                    {
+                        var live = b.IsFrozen ? b.Clone() : b;
+                        _updateSticker.BorderBrush = live;
+                        live.BeginAnimation(SolidColorBrush.ColorProperty, edge);
+                    }
+                    typing.Start();
+                }
+                else
+                {
+                    cursor.BeginAnimation(UIElement.OpacityProperty, null);
+                    if (_updateSticker.BorderBrush is SolidColorBrush { IsFrozen: false } live) live.BeginAnimation(SolidColorBrush.ColorProperty, null);
+                    _updateSticker.SetResourceReference(Border.BorderBrushProperty, "Accent");
+                    typing.Stop();
+                }
+            }
+            _updateSticker.IsVisibleChanged += (_, _) => SyncSticker();
+            StateChanged += (_, _) => SyncSticker();
+            System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(_updateSticker, true);
+            Canvas.SetLeft(_updateSticker, -4);
+            Canvas.SetTop(_updateSticker, -4);
+            var holder = new Canvas { HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, Width = 0, Height = 0 };
+            holder.Children.Add(_updateSticker);
+            Panel.SetZIndex(holder, 20);
+            TitleLeft.Children.Add(holder);
+        }
+        bool show = on && (_introDone || ScreenshotRunner.Active);
+        _updateSticker.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        _updateSticker.Width = Math.Max(124, Wordmark.ActualWidth + 8);
+        Canvas.SetTop(_updateSticker, Math.Round((Wordmark.ActualHeight - _updateSticker.Height) / 2) - 3);
+        Wordmark.Visibility = show ? Visibility.Hidden : Visibility.Visible;
+        _updateSticker.ToolTip = _updateBadge.ToolTip;
+    }
+
     private void UpdateBadgeState()
     {
         var u = _app.Updates;
-        _updateBadge.Visibility = u.Available ? Visibility.Visible : Visibility.Collapsed;
+        _updateBadge.Visibility = Visibility.Collapsed;
         ShowBadges();
+        ShowUpdateSticker(u.Available);
         if (u.Latest is not { } r) return;
         bool downloading = u.State == UpdateState.Downloading;
         _updateBadge.IsEnabled = !downloading;
-        _updateBadge.Content = downloading ? $"Downloading… {u.Progress:0%}" : "Update available";
+        _updateBadge.Content = downloading ? $"{u.Progress:0%}" : "Update";
+        _updateBadge.Padding = new Thickness(10, 0, 10, 0);
         bool self = r.ExeUrl is not null && UpdateService.CanSelfInstall && !_app.Demo;
         _updateBadge.ToolTip = $"A new version of {AppIdentity.Name} is out. "
             + (self ? $"Click to download it, close {AppIdentity.Name}, swap the file and start it again; your settings stay." : "Click to open the release page and download it.");
@@ -1261,12 +1419,17 @@ public partial class MainWindow : Window, IModalHost
         toast.MouseLeave += (_, _) => { if (!stays && toast.Parent is not null) timer.Start(); };
         toast.Tag = new ToastState(timer, stays || action is not null);
         Toasts.Children.Add(toast);
+        foreach (var line in text.Children.OfType<TextBlock>()) TerminalFx.SetTypes(line, true);
         TrimToasts();
         Motion.Enter(toast, distance: 16);
+        if (kind == NoticeKind.Error) Flair.Later(toast, ToastSettleMs, () => Flair.Fail(toast));
+        else if (kind == NoticeKind.Success) Flair.Later(toast, ToastSettleMs, () => Flair.Burst(toast, "SageDeep", sparks: true));
         if (!stays) timer.Start();
     }
 
     private sealed record ToastState(DispatcherTimer Timer, bool Keep);
+
+    private const double ToastSettleMs = 240;
 
     private const int ToastsShown = 3, ToastsKept = 5;
 
@@ -1300,12 +1463,13 @@ public partial class MainWindow : Window, IModalHost
         FieldBox.SetFill(content, true);
         ModalContent.Content = content;
         PlaceModal();
+        TerminalFx.OpenDialog(ModalContent);
         Toasts.Visibility = Visibility.Collapsed;
         ModalLayer.Visibility = Visibility.Visible;
         ModalLayer.BeginAnimation(OpacityProperty, null);
         ModalLayer.Opacity = 0;
         Motion.FadeTo(ModalLayer, 1, 160);
-        Motion.Enter(ModalContent, distance: Motion.SwapDistance, durationMs: Motion.SwapMs);
+        Flair.Pour(ModalContent, this, _pressedAt);
         _focusBeforeModal ??= Keyboard.FocusedElement as IInputElement;
         Dispatcher.BeginInvoke(DispatcherPriority.Input, () =>
         {
@@ -1316,6 +1480,25 @@ public partial class MainWindow : Window, IModalHost
     }
 
     private IInputElement? _focusBeforeModal;
+
+    private (Point At, long When)? _pressedAt;
+
+    private Point? PressedIn(FrameworkElement target)
+    {
+        if (_pressedAt is not { } pressed || Environment.TickCount64 - pressed.When > Flair.PourRecentMs) return null;
+        try { return TransformToDescendant(target)?.Transform(pressed.At); }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    private const double WordmarkAwayMs = 120000;
+
+    private long? _awaySince;
+
+    private void GlowWordmark(double delayMs = 0)
+    {
+        if (TryFindResource("Accent") is not SolidColorBrush { Color: var light }) return;
+        Wordmark.Glow(light, delayMs);
+    }
 
     private void PlaceModal()
     {
@@ -1372,56 +1555,16 @@ public partial class MainWindow : Window, IModalHost
     private void FitBrand()
     {
         double height = Theme.Brand.CrispSize(TitleButtonHeight, VisualTreeHelper.GetDpi(this).PixelsPerDip * WindowScale.Current) ?? TitleButtonHeight;
+        height = Math.Round(height * 0.65);
         Ui.FitWordmark(Wordmark, height);
         double ruleY = ContentArea.RowDefinitions[0].Height.Value - TitleRule.Height + Math.Floor(TitleRule.Height / 2);
-        TitleLeft.Margin = new Thickness(TitleLeft.Margin.Left, Math.Round((ruleY - height) / 2), 0, 0);
+        TitleLeft.Margin = new Thickness(TitleLeft.Margin.Left, Math.Round((ruleY - height) / 2) + 4, 0, 0);
         PageTools.Margin = new Thickness(0, Math.Round((ruleY - Ui.ControlHeight) / 2), PageTools.Margin.Right, 0);
         Nav.Height = Math.Max(1, ruleY);
         PlaceNav();
-        ShowThemeLink(ThemeManager.Current.Link);
-        FitThemeLogo();
     }
 
-    private const double BrandInset = 13, BrandGap = 28;
-
-    private double _logoTarget = -1;
-
-    private void ShowThemeLink(ThemeLink? link)
-    {
-        var logo = link is null ? null : ThemePicker.Logo(link.Logo);
-        _themeLink = logo is null ? null : link;
-        ThemeLogo.Visibility = _themeLink is null ? Visibility.Collapsed : Visibility.Visible;
-        if (_themeLink is null) return;
-        ThemeLogoImage.Source = logo;
-        ThemeLogoTitle.Text = _themeLink.Title;
-        ThemeLogoTip.Text = _themeLink.Tip;
-        System.Windows.Automation.AutomationProperties.SetName(ThemeLogo, _themeLink.Name);
-    }
-
-    private ThemeLink? _themeLink;
-
-    private void FitThemeLogo()
-    {
-        if (ThemeLogo.Visibility != Visibility.Visible || !IsLoaded) return;
-        double width = ThemeLogo.ActualWidth > 0 ? ThemeLogo.ActualWidth : 96;
-        double free = TitleBar.ActualWidth - Nav.Margin.Left - Nav.ActualWidth - CaptionButtons.ActualWidth - PageTools.ActualWidth - PageTools.Margin.Right - ThemeLogo.Margin.Right - width;
-        double target = Math.Clamp((free - 24) / 120, 0, 1);
-        ThemeLogo.IsHitTestVisible = target > 0.5;
-        if (Math.Abs(target - _logoTarget) < 0.01) return;
-        bool step = _logoTarget < 0 || Math.Abs(target - _logoTarget) > 0.25 && !PanelGrid.LiveResize;
-        _logoTarget = target;
-        if (step) Motion.FadeTo(ThemeLogo, target, 180);
-        else
-        {
-            ThemeLogo.BeginAnimation(OpacityProperty, null);
-            ThemeLogo.Opacity = target;
-        }
-    }
-
-    private void OnThemeLogoClick(object sender, RoutedEventArgs e)
-    {
-        if (_themeLink is { } link) Ui.OpenUrl(link.Url);
-    }
+    private const double BrandInset = 13, BrandGap = 20;
 
     internal bool SetupOpen => SetupLayer.Visibility == Visibility.Visible;
 
@@ -1429,26 +1572,11 @@ public partial class MainWindow : Window, IModalHost
 
     internal void ShowSetup(bool firstRun)
     {
-        SetupContent.Content = new SetupScreen(_app, firstRun, () => CloseSetup(), OpenFromWelcome);
+        SetupContent.Content = new SetupScreen(_app, firstRun, () => CloseSetup());
         SetupLayer.BeginAnimation(OpacityProperty, null);
         SetupLayer.Opacity = 1;
         SetupLayer.Visibility = Visibility.Visible;
         Motion.Enter(SetupContent, distance: 10, durationMs: 260);
-    }
-
-    internal void ShowWelcome()
-    {
-        SetupContent.Content = new SetupScreen(_app, firstRun: false, () => CloseSetup(), OpenFromWelcome, welcome: true);
-        SetupLayer.BeginAnimation(OpacityProperty, null);
-        SetupLayer.Opacity = 1;
-        SetupLayer.Visibility = Visibility.Visible;
-        Motion.Enter(SetupContent, distance: 10, durationMs: 260);
-    }
-
-    private void OpenFromWelcome(string page)
-    {
-        CloseSetup();
-        Navigate(page);
     }
 
     internal void CloseSetup()

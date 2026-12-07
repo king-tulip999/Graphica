@@ -30,6 +30,7 @@ public sealed class CustomThemeSettings
     public void Normalize()
     {
         string? preset = Core.Theme.CustomPalette.NameOf(Colors);
+        if (Enabled && preset is null && !Colors.IsDefault) { Name = null; return; }
         Use(Enabled ? preset : null);
     }
 }

@@ -122,13 +122,100 @@ public class Tile : Border
 
     protected override void OnRender(DrawingContext dc)
     {
-        if (Lifted) DrawShadow(dc);
+        if (Lifted && !AppIdentity.IsVelocita) DrawShadow(dc);
         if (IsSquareWithEdge) DrawSquare(dc);
         else if (EvenEdge && BorderBrush is not null) DrawRounded(dc);
         else base.OnRender(dc);
     }
 
     public bool EvenEdge { get; set; }
+
+    public const double HoverMix = 0.5, HoverInMs = 160, HoverOutMs = 260;
+
+    private static Tile? _hovered;
+    private SolidColorBrush? _hoverEdge;
+
+    private bool IsCard => Style is { } style && ReferenceEquals(style, TryFindResource("Card"));
+
+    protected override void OnMouseEnter(System.Windows.Input.MouseEventArgs e)
+    {
+        base.OnMouseEnter(e);
+        if (IsCard) Hover(this);
+    }
+
+    protected override void OnMouseLeave(System.Windows.Input.MouseEventArgs e)
+    {
+        base.OnMouseLeave(e);
+        if (!ReferenceEquals(_hovered, this)) return;
+        Tile? outer = null;
+        for (var d = VisualTreeHelper.GetParent(this); d is not null && outer is null; d = VisualTreeHelper.GetParent(d))
+            if (d is Tile { IsMouseOver: true } t && t.IsCard) outer = t;
+        Hover(outer);
+    }
+
+    private static void Hover(Tile? tile)
+    {
+        if (ReferenceEquals(_hovered, tile)) return;
+        _hovered?.Glow(false);
+        _hovered = tile;
+        tile?.Glow(true);
+    }
+
+    private void Glow(bool on)
+    {
+        if (!Views.Motion.Enabled) return;
+        if (on)
+        {
+            if (_hoverEdge is null && DependencyPropertyHelper.GetValueSource(this, BorderBrushProperty).BaseValueSource == BaseValueSource.Local) return;
+            if (TryFindResource("CardEdge") is not SolidColorBrush { Color: var edge } || TryFindResource("Accent") is not SolidColorBrush { Color: var accent }) return;
+            bool dashed = _dashHover is not null || (BorderBrush is DrawingBrush && BorderBrush == TryFindResource("DashEdge"));
+            if (dashed && TryFindResource("DashInk") is SolidColorBrush { Color: var ls }) edge = ls;
+            var from = _hoverEdge?.Color ?? edge;
+            _hoverEdge ??= new SolidColorBrush(edge);
+            Brush shown = dashed ? _dashHover ??= Dashes(_hoverEdge) : _hoverEdge;
+            if (!ReferenceEquals(BorderBrush, shown)) BorderBrush = shown;
+            Fade(from, ThemeManager.Mix(edge, accent, HoverMix), HoverInMs, null);
+        }
+        else if (_hoverEdge is { } brush)
+        {
+            var edge = _dashHover is not null && TryFindResource("DashInk") is SolidColorBrush { Color: var ls } ? ls : TryFindResource("CardEdge") is SolidColorBrush { Color: var c } ? c : brush.Color;
+            Fade(brush.Color, edge, HoverOutMs, () =>
+            {
+                if (ReferenceEquals(_hovered, this) || !ReferenceEquals(_hoverEdge, brush)) return;
+                _hoverEdge = null;
+                if (ReferenceEquals(BorderBrush, brush) || ReferenceEquals(BorderBrush, _dashHover)) ClearValue(BorderBrushProperty);
+                _dashHover = null;
+            });
+        }
+    }
+
+    private DrawingBrush? _dashHover;
+
+    private static DrawingBrush Dashes(Brush ink) => new(new DrawingGroup
+    {
+        Children =
+        {
+            new GeometryDrawing(Brushes.Transparent, null, Geometry.Parse("M0,0 H8 V8 H0 Z")),
+            new GeometryDrawing(ink, null, Geometry.Parse("M0,0 H4 V4 H0 Z M4,4 H8 V8 H4 Z")),
+        },
+    })
+    {
+        TileMode = TileMode.Tile, Viewport = new Rect(0, 0, 8, 8), ViewportUnits = BrushMappingMode.Absolute,
+        Viewbox = new Rect(0, 0, 8, 8), ViewboxUnits = BrushMappingMode.Absolute,
+    };
+
+    private void Fade(Color from, Color to, double ms, Action? done)
+    {
+        var brush = _hoverEdge!;
+        brush.Color = to;
+        var anim = new System.Windows.Media.Animation.ColorAnimation(from, to, TimeSpan.FromMilliseconds(ms))
+        {
+            EasingFunction = Views.Motion.Ease,
+            FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop,
+        };
+        if (done is not null) anim.Completed += (_, _) => done();
+        brush.BeginAnimation(SolidColorBrush.ColorProperty, anim);
+    }
 
     private (double W, double H, double R, Thickness Edge, Geometry Ring, Geometry Fill)? _rounded;
 
@@ -245,8 +332,17 @@ public class Tile : Border
         Geometry? ring = null;
         if (e.Left > 0 || e.Top > 0 || e.Right > 0 || e.Bottom > 0)
         {
-            ring = new GeometryGroup { FillRule = FillRule.EvenOdd, Children = { new RectangleGeometry(outer), new RectangleGeometry(inner) } };
-            ring.Freeze();
+            var stream = new StreamGeometry { FillRule = FillRule.EvenOdd };
+            using (var ctx = stream.Open())
+            {
+                foreach (var box in new[] { outer, inner })
+                {
+                    ctx.BeginFigure(box.TopLeft, true, true);
+                    ctx.PolyLineTo(new[] { box.TopRight, box.BottomRight, box.BottomLeft }, false, false);
+                }
+            }
+            stream.Freeze();
+            ring = stream;
         }
         return new Outline { Key = key, Ring = ring, Fill = fill };
     }

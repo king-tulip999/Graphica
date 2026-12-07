@@ -1,4 +1,4 @@
-using System.Windows;
+﻿using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -19,9 +19,11 @@ internal sealed record NavGroup(string Key, string Title, IReadOnlyList<NavItem>
 
 internal sealed class TitleNav : Grid
 {
-    public const double Lead = 11;
+    public const double Lead = 7;
 
-    private const double TextSize = 21, PartGap = 4, ChevronSize = 11, RowHeight = 31, MenuMinWidth = 220;
+    internal static bool Underline { get; set; }
+
+    private const double TextSize = 21, PartGap = 4, ChevronSize = 13, RowHeight = 31, MenuMinWidth = 220;
 
     public event Action<NavItem>? Picked;
     public event Action<IReadOnlyList<string>>? GroupsMoved;
@@ -32,7 +34,10 @@ internal sealed class TitleNav : Grid
 
     private readonly GroupRow _groups = new("Accent", leadAt: -3, leadOpacity: 0.7, between: true);
     private readonly GroupRow _end = new("LineStrong", leadAt: 0, leadOpacity: 1, between: false);
+    private readonly StackPanel _tail = new() { Orientation = Orientation.Horizontal };
     private readonly DragList _drag;
+    private readonly NavPill _pill = new();
+    private Entry? _pillEntry;
     private readonly List<Entry> _entries = new();
     private string _signature = "";
     private string? _page, _section;
@@ -99,7 +104,6 @@ internal sealed class TitleNav : Grid
         {
             base.OnRender(dc);
             if (!InternalChildren.OfType<UIElement>().Any(c => c.Visibility == Visibility.Visible)) return;
-            Mark(dc, LeadBrush, _leadAt, _leadOpacity);
             foreach (double x in _marks) Mark(dc, LineBrush, x, 1);
         }
 
@@ -123,6 +127,80 @@ internal sealed class TitleNav : Grid
         }
     }
 
+    private sealed class NavPill : FrameworkElement, IFrameStep
+    {
+        private const double GlideMs = 300, PillHeight = 28, Inset = 3;
+
+        public static readonly DependencyProperty FillProperty = DependencyProperty.Register(nameof(Fill), typeof(Brush), typeof(NavPill),
+            new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
+
+        public Brush? Fill { get => (Brush?)GetValue(FillProperty); set => SetValue(FillProperty, value); }
+
+        private Rect? _shown, _from, _to;
+        private double _start;
+
+        public NavPill()
+        {
+            IsHitTestVisible = false;
+            SetResourceReference(FillProperty, "AccentSoft");
+        }
+
+        private static Rect Shape(Rect box)
+        {
+            double h = Math.Min(box.Height, PillHeight);
+            return new Rect(box.X + Inset, box.Y + (box.Height - h) / 2, Math.Max(0, box.Width - 2 * Inset), h);
+        }
+
+        public void MoveTo(Rect? box, bool animate)
+        {
+            Rect? to = box is { } b ? Shape(b) : null;
+            if (to == _to && (animate || _from is null)) return;
+            _to = to;
+            if (animate && Motion.Flourish && _shown is not null && to is not null)
+            {
+                _from = _shown;
+                _start = FrameDriver.Now;
+                FrameDriver.Run(this);
+                return;
+            }
+            if (_from is not null) return;
+            _shown = to;
+            InvalidateVisual();
+        }
+
+        public bool Step(double now)
+        {
+            double t = Math.Clamp((now - _start) / GlideMs, 0, 1);
+            if (_from is not { } a || _to is not { } b || t >= 1)
+            {
+                _from = null;
+                _shown = _to;
+                InvalidateVisual();
+                return false;
+            }
+            double lead = FrameDriver.EaseOut(Math.Clamp(t * 1.35, 0, 1)), trail = FrameDriver.Spring(t);
+            bool right = b.X >= a.X;
+            double left = a.X + (b.X - a.X) * (right ? trail : lead);
+            double end = a.Right + (b.Right - a.Right) * (right ? lead : trail);
+            _shown = new Rect(Math.Min(left, end), a.Y + (b.Y - a.Y) * lead, Math.Abs(end - left), a.Height + (b.Height - a.Height) * lead);
+            InvalidateVisual();
+            return true;
+        }
+
+        protected override void OnRender(DrawingContext dc)
+        {
+            if (_shown is not { Width: > 0 } box) return;
+            if (Underline)
+            {
+                if (TryFindResource("NavAccent") is Brush line) dc.DrawRectangle(line, null, new Rect(box.X, box.Bottom - 1, box.Width, 2));
+                return;
+            }
+            if (Fill is null) return;
+            double r = ThemeManager.Round(8).TopLeft;
+            dc.DrawRoundedRectangle(Fill, null, box, r, r);
+        }
+    }
+
     private sealed class Entry
     {
         public required NavGroup Group;
@@ -130,16 +208,24 @@ internal sealed class TitleNav : Grid
         public TextBlock? Text;
         public Icon? Glyph;
         public Icon? Chevron;
+        public TextBlock? Open;
         public bool Selected, Hover;
     }
 
     public TitleNav()
     {
-        HorizontalAlignment = HorizontalAlignment.Left;
         ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        SetColumnSpan(_pill, 4);
+        Children.Add(_pill);
         Children.Add(_groups);
-        SetColumn(_end, 1);
+        _groups.SizeChanged += (_, _) => PlacePill(animate: false);
+        _end.SizeChanged += (_, _) => PlacePill(animate: false);
+        SetColumn(_tail, 1);
+        Children.Add(_tail);
+        SetColumn(_end, 3);
         Children.Add(_end);
         AutomationProperties.SetName(this, "Tools");
         _drag = new DragList(_groups, keys => GroupsMoved?.Invoke(keys), across: true);
@@ -175,6 +261,7 @@ internal sealed class TitleNav : Grid
         _menu?.SetCurrentValue(Popup.IsOpenProperty, false);
         _groups.Children.Clear();
         _end.Children.Clear();
+        _tail.Children.Clear();
         _entries.Clear();
         _drag.Clear();
         foreach (var group in groups)
@@ -196,8 +283,8 @@ internal sealed class TitleNav : Grid
         updateButton.VerticalAlignment = VerticalAlignment.Center;
         updateButton.Margin = new Thickness(PartGap, 0, 0, 0);
         WindowChrome.SetIsHitTestVisibleInChrome(updateButton, true);
-        _end.Children.Add(updateButton);
-        _end.Children.Add(_back);
+        _tail.Children.Add(updateButton);
+        _tail.Children.Add(_back);
         Paint();
     }
 
@@ -208,27 +295,25 @@ internal sealed class TitleNav : Grid
         Icon? glyph = null;
         if (glyphKey is null)
         {
-            text = new TextBlock { Text = group.Title, VerticalAlignment = VerticalAlignment.Center, FontSize = TextSize, FontWeight = FontWeights.ExtraBold };
-            text.SetResourceReference(TextBlock.FontStyleProperty, "HeadingStyle");
-            text.SetResourceReference(TextBlock.FontFamilyProperty, "RaceFont");
-            TextCase.SetTight(text, true);
-            TextCase.SetUpper(text, true);
+            text = new TextBlock { Text = group.Title, VerticalAlignment = VerticalAlignment.Center, FontSize = 13, FontWeight = FontWeights.SemiBold, Padding = new Thickness(3, 0, 3, 0) };
+            text.SetResourceReference(TextBlock.FontFamilyProperty, "UiFont");
+            face.Children.Add(Bracket("//", new Thickness(0, 0, 1, 0)));
             face.Children.Add(text);
         }
         else
         {
-            glyph = new Icon { Data = Ui.Res<Geometry>(glyphKey), Width = GlyphSize, Height = GlyphSize, VerticalAlignment = VerticalAlignment.Center };
+            glyph = new Icon { Tag = glyphKey, Data = Ui.Res<Geometry>(glyphKey), Width = GlyphSize, Height = GlyphSize, VerticalAlignment = VerticalAlignment.Center };
             face.Children.Add(glyph);
         }
         Icon? chevron = null;
         if (group.IsMenu)
         {
-            chevron = new Icon { Data = Ui.Res<Geometry>("I.ChevronDown"), Width = ChevronSize, Height = ChevronSize, Margin = new Thickness(6, 2, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            chevron = new Icon { Data = Ui.Res<Geometry>("I.ChevronDown"), Width = ChevronSize, Height = ChevronSize, Margin = new Thickness(0, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center };
             face.Children.Add(chevron);
         }
         var box = new Tile
         {
-            Child = face, Padding = new Thickness(Lead, 0, Lead, 0), Cursor = Cursors.Hand, Focusable = true, Background = Brushes.Transparent,
+            Child = face, Padding = new Thickness(Lead, 0, Lead, 0), Height = 26, VerticalAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand, Focusable = true, Background = Brushes.Transparent,
             FocusVisualStyle = Ui.Res<Style>("FocusRing"),
         };
         AutomationProperties.SetName(box, group.Title);
@@ -236,6 +321,7 @@ internal sealed class TitleNav : Grid
         KeyboardNavigation.SetIsTabStop(box, true);
         WindowChrome.SetIsHitTestVisibleInChrome(box, true);
         var entry = new Entry { Group = group, Box = box, Text = text, Glyph = glyph, Chevron = chevron };
+        if (text is not null) entry.Open = (TextBlock)face.Children[0];
         box.MouseEnter += (_, _) => { entry.Hover = true; Paint(entry); };
         box.MouseLeave += (_, _) => { entry.Hover = false; Paint(entry); };
         box.GotKeyboardFocus += (_, _) => { entry.Hover = true; Paint(entry); };
@@ -251,6 +337,13 @@ internal sealed class TitleNav : Grid
         _entries.Add(entry);
         Paint(entry);
         return entry;
+    }
+
+    private static TextBlock Bracket(string mark, Thickness margin)
+    {
+        var t = new TextBlock { Text = mark, Margin = margin, VerticalAlignment = VerticalAlignment.Center, FontSize = 13, FontWeight = FontWeights.SemiBold };
+        t.SetResourceReference(TextBlock.FontFamilyProperty, "UiFont");
+        return t;
     }
 
     private void Activate(Entry entry, bool keyboard)
@@ -516,6 +609,42 @@ internal sealed class TitleNav : Grid
     private void Paint()
     {
         foreach (var entry in _entries) Paint(entry);
+        PlacePill(animate: true);
+    }
+
+    internal void ShrinkGlyphs()
+    {
+        foreach (var entry in _entries)
+            if (entry.Glyph is { } glyph && glyph.Width != 16)
+            {
+                glyph.Width = glyph.Height = 16;
+                glyph.Margin = new Thickness(0, 0, 0, 4);
+            }
+    }
+
+    internal double? LineY()
+    {
+        foreach (var entry in _entries)
+        {
+            if (!entry.Box.IsVisible || entry.Box.ActualHeight <= 0) continue;
+            try { return entry.Box.TransformToAncestor(this).TransformBounds(new Rect(entry.Box.RenderSize)).Bottom; }
+            catch (InvalidOperationException) { }
+        }
+        return null;
+    }
+
+    private void PlacePill(bool animate)
+    {
+        var entry = _entries.FirstOrDefault(e => e.Selected && e.Box.IsVisible);
+        Rect? target = null;
+        if (entry is not null && entry.Box.ActualWidth > 0)
+        {
+            try { target = entry.Box.TransformToAncestor(this).TransformBounds(new Rect(entry.Box.RenderSize)); }
+            catch (InvalidOperationException) { }
+        }
+        bool moved = !ReferenceEquals(entry, _pillEntry);
+        _pillEntry = entry;
+        _pill.MoveTo(target, animate && moved);
     }
 
     private void Paint(Entry entry)
@@ -527,10 +656,16 @@ internal sealed class TitleNav : Grid
             entry.Box.Visibility = shown;
             _groups.InvalidateVisual();
         }
-        string tone = entry.Selected ? "AccentText" : entry.Hover || ReferenceEquals(_menuEntry, entry) ? "Heading" : "TextMuted";
+        string tone = entry.Selected ? "NavAccent" : entry.Hover || ReferenceEquals(_menuEntry, entry) ? "Heading" : "Text";
         entry.Text?.SetResourceReference(TextBlock.ForegroundProperty, tone);
-        entry.Glyph?.SetResourceReference(Control.ForegroundProperty, tone);
+        entry.Glyph?.SetResourceReference(Control.ForegroundProperty, entry.Selected || entry.Hover || ReferenceEquals(_menuEntry, entry) ? "Heading" : entry.Glyph?.Tag as string == SearchIcon ? "NavSearch" : "NavSettings");
         entry.Chevron?.SetResourceReference(Control.ForegroundProperty, tone);
+        double edgeOpacity = entry.Selected || entry.Hover || ReferenceEquals(_menuEntry, entry) ? 1 : 0.5;
+        if (entry.Open is { } open)
+        {
+                        open.SetResourceReference(TextBlock.ForegroundProperty, "NavAccent");
+            open.Opacity = edgeOpacity;
+        }
     }
 
     private bool IsOnlyPage(Entry entry) =>

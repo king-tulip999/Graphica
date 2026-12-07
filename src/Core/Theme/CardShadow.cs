@@ -7,11 +7,16 @@ internal static class CardShadow
 {
     public const int Layers = 9;
     public const double Drop = 0.6, Rise = 3;
+    private const int Kept = 256;
 
     private static readonly Brush Layer = Frozen(new SolidColorBrush(Color.FromArgb(12, 0, 0, 0)));
+    private static readonly Dictionary<(double W, double H, double R), DrawingGroup> Built = new();
 
     public static DrawingGroup Build(double width, double height, double radius)
     {
+        var key = (width, height, radius);
+        lock (Built)
+            if (Built.TryGetValue(key, out var known)) return known;
         var card = new RectangleGeometry(new Rect(0, 0, width, height), radius, radius);
         card.Freeze();
         var group = new DrawingGroup();
@@ -21,11 +26,16 @@ internal static class CardShadow
             var outer = new Rect(-spread.Side, spread.Top, width + 2 * spread.Side, height - spread.Top + spread.Bottom);
             if (outer.Width <= 0 || outer.Height <= 0) continue;
             double r = radius + spread.Side;
-            var ring = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(outer, r, r), card);
+            var ring = Geometry.Combine(new RectangleGeometry(outer, r, r), card, GeometryCombineMode.Exclude, null);
             ring.Freeze();
             group.Children.Add(new GeometryDrawing(Layer, null, ring));
         }
         group.Freeze();
+        lock (Built)
+        {
+            if (Built.Count >= Kept) Built.Clear();
+            Built[key] = group;
+        }
         return group;
     }
 

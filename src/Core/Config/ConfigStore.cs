@@ -157,6 +157,7 @@ public static class ConfigStore
             config.Ui.DarkMode = null;
         }
         UiSettings.DropPastelTheme(config.Ui);
+        UiSettings.DropClassicTheme(config.Ui);
         config.Ui.OledCustom.Normalize();
         config.Ui.Accent = Core.Theme.GlowAccent.Stored(config.Ui.Accent);
         foreach (var themeSet in Theme.ThemeSets.All)
@@ -380,8 +381,10 @@ public static class ConfigStore
             string? backup = null;
             if (File.Exists(FilePath))
             {
-                backup = Path.Combine(Folder, $"config.before-import-{DateTime.Now:yyyyMMdd-HHmmss}.json");
-                File.Copy(FilePath, backup, overwrite: true);
+                string name = $"config.before-import-{DateTime.Now:yyyyMMdd-HHmmss}";
+                backup = Path.Combine(Folder, name + ".json");
+                for (int n = 2; File.Exists(backup); n++) backup = Path.Combine(Folder, $"{name}-{n}.json");
+                File.Copy(FilePath, backup, overwrite: false);
             }
             var temp = FilePath + ".tmp";
             using (var file = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None))

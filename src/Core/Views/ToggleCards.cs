@@ -1,4 +1,4 @@
-using System.Runtime.CompilerServices;
+﻿using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -65,7 +65,7 @@ internal static class ToggleCards
         tile.MouseLeave += (_, _) => Apply();
         tile.MouseLeftButtonUp += (_, e) =>
         {
-            if (!enabled || e.Handled || (below is not null && e.OriginalSource is DependencyObject source && below.IsAncestorOf(source))) return;
+            if (!enabled || e.Handled || (below is not null && TerminalFx.VisualOf(e.OriginalSource as DependencyObject) is { } source && below.IsAncestorOf(source))) return;
             e.Handled = true;
             Flip();
         };
@@ -114,7 +114,12 @@ internal static class ToggleCards
         return Row(box, RowTitle(title), caption);
     }
 
-    public static TextBlock RowTitle(string text) => new() { Text = text, Style = Ui.Res<Style>("Body"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+    public static TextBlock RowTitle(string text)
+    {
+        var title = new TextBlock { Text = text, Style = Ui.Res<Style>("Body"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+        title.SetResourceReference(TextBlock.ForegroundProperty, "Heading");
+        return title;
+    }
 
     public static CheckBox Row(CheckBox box, FrameworkElement? heading, string? caption, FrameworkElement? below = null, FrameworkElement? trailing = null)
     {
@@ -124,6 +129,9 @@ internal static class ToggleCards
         {
             var line = Caption(caption, false);
             line.Margin = new Thickness(0, 2, 0, 0);
+            line.FontSize = 11.5;
+            line.LineHeight = 15;
+            line.SetResourceReference(TextBlock.ForegroundProperty, "TextFaint");
             text.Children.Add(line);
         }
         if (below is not null) text.Children.Add(below);

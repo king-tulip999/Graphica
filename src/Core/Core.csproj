@@ -82,6 +82,7 @@
     <!-- Saira (the app font, wordmark and in-game overlay), SIL Open Font License, licence texts beside the fonts; the GRR logo -->
     <Resource Include="Assets\Fonts\**" />
     <Resource Include="Assets\GrrLogo.png" />
+    <Resource Include="Assets\WhatsNew\*.png" />
     <Resource Include="Assets\Cars\*.png" />
     <Resource Include="Assets\Logos\*.png" />
   </ItemGroup>

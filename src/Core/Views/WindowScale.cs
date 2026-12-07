@@ -6,7 +6,7 @@ namespace Core.Views;
 
 internal static class WindowScale
 {
-    public const double Fill = 0.5, HairlineBand = 0.05, Base = 0.85;
+    public const double Fill = 0.5, HairlineBand = 0.05, Base = 1.0;
     public const string Key = "WindowScaleTransform";
 
     public static readonly ScaleTransform Transform = new(1, 1);

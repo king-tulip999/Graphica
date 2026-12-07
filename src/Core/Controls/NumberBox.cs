@@ -104,6 +104,17 @@ internal sealed class NumberBox : Grid
         }
     }
 
+    public NumberBox Compact(double height)
+    {
+        foreach (var b in Children.OfType<Button>())
+        {
+            b.Width = b.Height = b.MinHeight = height;
+        }
+        _box.Height = _box.MinHeight = height;
+        _box.Padding = new Thickness(_box.Padding.Left, 0, _box.Padding.Right, 0);
+        return this;
+    }
+
     private Button StepButton(string icon, string tooltip, int direction)
     {
         var button = new Button

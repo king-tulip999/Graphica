@@ -33,7 +33,12 @@ internal sealed partial class UpdateService
     public static string DiscordInvite => AppIdentity.IsTecnica ? "https://discord.gg/Ehj8DUZrdr" : "https://discord.gg/WeWs6spYep";
 
     private readonly AppServices _app;
-    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromHours(1) };
+    internal static readonly TimeSpan CheckEvery = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan OpenCheckGap = TimeSpan.FromMinutes(1);
+    internal static readonly TimeSpan SaveCheckTimeEvery = TimeSpan.FromHours(1);
+
+    private readonly DispatcherTimer _timer = new() { Interval = CheckEvery };
+    private DateTime _lastCheckStarted = DateTime.MinValue;
     private static HttpClient? _http;
     internal static HttpClient Http => _http ??= CreateClient();
 
@@ -92,7 +97,7 @@ internal sealed partial class UpdateService
             S.InstalledTag = null;
             _app.Save();
             Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
-                _app.Notify("Update didn't install", "The file couldn't be replaced (in use, or no permission), so this version kept running. You can download it from the release page instead.",
+                _app.Notify("Update didn't install", "The file couldn't be replaced (in use, or no permission), or the new version closed right after starting, so this version kept running. You can download it from the release page instead.",
                     NoticeKind.Warning, important: true)));
         }
         if (!_app.Demo) NoteSeenVersion(Environment.GetCommandLineArgs().Contains("--updated", StringComparer.OrdinalIgnoreCase));
@@ -100,7 +105,41 @@ internal sealed partial class UpdateService
             _app.Notify($"{AppIdentity.Name} updated to {Show(Installed)}", "Open it to see what's new.", NoticeKind.Success);
         if (_app.Demo || Repository.Length == 0) return;
         _timer.Start();
-        var delay = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
+        CheckIn(TimeSpan.FromSeconds(20));
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        if (System.Windows.Application.Current is { } wpf) wpf.Activated += OnAppActivated;
+    }
+
+    public void Stop()
+    {
+        Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        if (System.Windows.Application.Current is { } wpf) wpf.Activated -= OnAppActivated;
+    }
+
+    private void OnAppActivated(object? sender, EventArgs e)
+    {
+        if (DateTime.UtcNow - _lastCheckStarted < OpenCheckGap) return;
+        _ = CheckAsync(manual: false);
+    }
+
+    private void OnPowerModeChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (e.Mode != Microsoft.Win32.PowerModes.Resume) return;
+        _timer.Dispatcher.BeginInvoke(() =>
+        {
+            _retry.Stop();
+            _retries = 0;
+            _timer.Stop();
+            _timer.Start();
+            CheckIn(ResumeDelay);
+        });
+    }
+
+    internal static readonly TimeSpan ResumeDelay = TimeSpan.FromSeconds(30);
+
+    private void CheckIn(TimeSpan wait)
+    {
+        var delay = new DispatcherTimer { Interval = wait };
         delay.Tick += (_, _) => { delay.Stop(); _ = CheckAsync(manual: false); };
         delay.Start();
     }
@@ -176,11 +215,13 @@ internal sealed partial class UpdateService
             return;
         }
         Set(UpdateState.Checking);
+        _lastCheckStarted = DateTime.UtcNow;
         try
         {
             Latest = Newest(await ReleasesJsonAsync());
+            var before = S.LastCheckUtc;
             S.LastCheckUtc = DateTime.UtcNow;
-            _app.Save();
+            if (manual || before is null || S.LastCheckUtc - before >= SaveCheckTimeEvery) _app.Save();
             _retries = 0;
             if (Latest is not null && Latest.Version > Installed)
             {
@@ -189,6 +230,7 @@ internal sealed partial class UpdateService
                 if (manual || !auto && S.NotifiedVersion != Latest.Tag)
                 {
                     S.NotifiedVersion = Latest.Tag;
+                    _app.Save();
                     _app.Notify("Update available", auto ? $"It installs by itself when {AppIdentity.Name} isn't in use, or install it now from the title bar."
                         : "Install it from the title bar or Settings → Updates and about.", NoticeKind.Info, important: !auto);
                 }
@@ -261,7 +303,7 @@ internal sealed partial class UpdateService
             S.InstalledTag = release.Tag;
             _app.SaveNow();
             bool hidden = System.Windows.Application.Current?.MainWindow is not { IsVisible: true };
-            App.RelaunchAfterExit(auto && hidden ? "--updated " + StayInTrayArg : "--updated", SwapSteps(current, download), current, scratch);
+            App.RunAfterExit("restart", SwapSteps(current, download, auto && hidden ? "--updated " + StayInTrayArg : "--updated"), current, scratch);
         }
         catch (Exception ex)
         {
@@ -333,9 +375,14 @@ internal sealed partial class UpdateService
         catch (OperationCanceledException) when (stall.IsCancellationRequested) { throw new IOException("The download stopped (no data for 30 seconds)."); }
     }
 
-    internal static string[] SwapSteps(string current, string download)
+    internal const int StartCheckSeconds = 60, StartGraceSeconds = 5;
+
+    internal static string RollbackCopy(string current) => current + ".old";
+
+    internal static string[] SwapSteps(string current, string download, string args)
     {
-        string exe = App.BatchPath(current), old = App.BatchPath(current + ".old"), downloaded = App.BatchPath(download);
+        string exe = App.BatchPath(current), old = App.BatchPath(RollbackCopy(current)), downloaded = App.BatchPath(download);
+        string image = Path.GetFileName(current);
         string failed = $"(start \"\" {exe} --update-failed & del {downloaded} >nul 2>&1 & del \"%~f0\" & exit /b 1)";
         return new[]
         {
@@ -346,9 +393,28 @@ internal sealed partial class UpdateService
             $"if %tries% lss 10 ({App.WaitASecond} & goto swap) else {failed}",
             ":copy",
             $"copy /y {downloaded} {exe} >nul || (move /y {old} {exe} >nul & {failed[1..^1]})",
-            $"del {old} >nul 2>&1",
             $"del {downloaded} >nul 2>&1",
+            $"start \"\" {exe} {args}",
+            "set /a waited=0",
+            ":started",
+            App.WaitASecond,
+            $"if not exist {old} goto installed",
+            "set /a waited+=1",
+            $"if %waited% lss {StartGraceSeconds} goto started",
+            $"{App.SystemTool("tasklist")} /fi \"IMAGENAME eq {image}\" | {App.SystemTool("find")} /i \"{image}\" >nul || goto rollback",
+            $"if %waited% lss {StartCheckSeconds} goto started",
+            "goto installed",
+            ":rollback",
+            $"move /y {old} {exe} >nul",
+            $"start \"\" {exe} --update-failed",
+            ":installed",
         };
+    }
+
+    internal static void DropRollbackCopy(string current)
+    {
+        try { File.Delete(RollbackCopy(current)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     public void OpenReleasePage()
@@ -389,11 +455,33 @@ internal sealed partial class UpdateService
     {
         try
         {
-            var own = await Http.GetStringAsync(ReleasesApi);
+            var own = await GetIfChangedAsync(Http, KnownLists, ReleasesApi);
             if (!NeedsSharedReleases(own)) return own;
         }
         catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound) { }
-        return await Http.GetStringAsync(ReleasesApiOf(SharedRepository));
+        return await GetIfChangedAsync(Http, KnownLists, ReleasesApiOf(SharedRepository));
+    }
+
+    private static readonly Dictionary<string, (string ETag, string Body)> KnownLists = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static async Task<string> GetIfChangedAsync(HttpClient http, Dictionary<string, (string ETag, string Body)> known, string url)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        (string ETag, string Body) last;
+        bool have;
+        lock (known) have = known.TryGetValue(url, out last);
+        if (have) request.Headers.TryAddWithoutValidation("If-None-Match", last.ETag);
+        using var response = await http.SendAsync(request);
+        if (have && response.StatusCode == System.Net.HttpStatusCode.NotModified) return last.Body;
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadAsStringAsync();
+        var etag = response.Headers.ETag?.ToString();
+        lock (known)
+        {
+            if (etag is null) known.Remove(url);
+            else known[url] = (etag, body);
+        }
+        return body;
     }
 
     internal static bool NeedsSharedReleases(string ownJson) => Newest(ownJson) is null;
@@ -436,7 +524,8 @@ internal sealed partial class UpdateService
         using var doc = JsonDocument.Parse(json);
         IEnumerable<ReleaseInfo?> found = doc.RootElement.ValueKind == JsonValueKind.Array
             ? doc.RootElement.EnumerateArray()
-                .Where(r => r.ValueKind == JsonValueKind.Object && !(r.TryGetProperty("draft", out var d) && d.ValueKind == JsonValueKind.True))
+                .Where(r => r.ValueKind == JsonValueKind.Object && !(r.TryGetProperty("draft", out var d) && d.ValueKind == JsonValueKind.True)
+                    && !(r.TryGetProperty("prerelease", out var pre) && pre.ValueKind == JsonValueKind.True))
                 .Select(Parse)
             : new[] { Parse(doc.RootElement) };
         return found.OfType<ReleaseInfo>()

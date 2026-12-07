@@ -9,22 +9,28 @@ namespace Core.Views;
 
 internal sealed class ThemeWipe : IFrameStep
 {
-    private const double WipeMs = 340, Lean = 0.3, ShotScale = 0.5;
+    private const double WipeMs = 460, ShotScale = 0.5;
 
     private readonly Grid _host;
     private readonly Image _shot;
+    private readonly Point _origin;
+    private readonly double _reach;
     private double _start = double.NaN;
     private int _frames;
 
-    private ThemeWipe(Grid host, Image shot)
+    private ThemeWipe(Grid host, Image shot, Point origin)
     {
         _host = host;
         _shot = shot;
+        _origin = origin;
+        double w = shot.Width, h = shot.Height;
+        foreach (var corner in new[] { new Point(0, 0), new Point(w, 0), new Point(0, h), new Point(w, h) })
+            _reach = Math.Max(_reach, (corner - origin).Length);
     }
 
     private static ThemeWipe? _running;
 
-    public static bool Begin(Grid host, FrameworkElement content)
+    public static bool Begin(Grid host, FrameworkElement content, Point? from = null)
     {
         if (!Motion.Flourish || !content.IsVisible || content.ActualWidth < 1 || content.ActualHeight < 1) return false;
         _running?.End();
@@ -33,7 +39,9 @@ internal sealed class ThemeWipe : IFrameStep
             HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
         Panel.SetZIndex(shot, 1);
         host.Children.Add(shot);
-        var wipe = new ThemeWipe(host, shot);
+        var origin = from is { } at && at.X >= 0 && at.Y >= 0 && at.X <= content.ActualWidth && at.Y <= content.ActualHeight
+            ? at : new Point(content.ActualWidth / 2, content.ActualHeight / 2);
+        var wipe = new ThemeWipe(host, shot, origin);
         _running = wipe;
         wipe.Clip(0);
         FrameDriver.Run(wipe);
@@ -140,16 +148,9 @@ internal sealed class ThemeWipe : IFrameStep
 
     private void Clip(double progress)
     {
-        double w = _shot.Width, h = _shot.Height, lean = h * Lean;
-        double x = -lean + progress * (w + lean);
-        var keep = new StreamGeometry();
-        using (var g = keep.Open())
-        {
-            g.BeginFigure(new Point(x + lean, 0), true, true);
-            g.LineTo(new Point(w + lean, 0), false, false);
-            g.LineTo(new Point(w + lean, h), false, false);
-            g.LineTo(new Point(x, h), false, false);
-        }
+        var keep = new CombinedGeometry(GeometryCombineMode.Exclude,
+            new RectangleGeometry(new Rect(0, 0, _shot.Width, _shot.Height)),
+            new EllipseGeometry(_origin, _reach * progress, _reach * progress));
         keep.Freeze();
         _shot.Clip = keep;
     }

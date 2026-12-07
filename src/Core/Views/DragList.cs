@@ -36,7 +36,7 @@ internal sealed class DragList
 
     private (FrameworkElement Item, FrameworkElement Handle, string Key)? Find(object source)
     {
-        if (source is not DependencyObject d) return null;
+        if (TerminalFx.VisualOf(source as DependencyObject) is not { } d) return null;
         foreach (var entry in _items)
             if (entry.Handle == d || entry.Handle.IsAncestorOf(d)) return entry;
         return null;

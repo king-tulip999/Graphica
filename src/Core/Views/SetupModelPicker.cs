@@ -236,15 +236,15 @@ internal sealed class SetupModelPicker : Grid
         DockPanel.SetDock(badge, Dock.Right);
         var row = new Border
         {
-            Height = 33, Padding = new Thickness(13, 0, 12, 0), BorderThickness = new Thickness(3, 0, 0, 0), Background = Brushes.Transparent,
+            Height = 33, Padding = new Thickness(15, 0, 12, 0), BorderThickness = Hairline.Edges(), Background = Brushes.Transparent,
             Child = new DockPanel { LastChildFill = true, Children = { badge, name } }, Cursor = Cursors.Hand, Focusable = true, FocusVisualStyle = Ui.Res<Style>("FocusRing"),
         };
         System.Windows.Automation.AutomationProperties.SetName(row, cls);
+        Ui.Picked(row, picked);
         void Paint()
         {
-            if (picked) row.SetResourceReference(Border.BorderBrushProperty, "Accent");
-            else row.BorderBrush = Brushes.Transparent;
-            if (picked) row.SetResourceReference(Border.BackgroundProperty, "AccentSoft");
+            row.BorderBrush = Brushes.Transparent;
+            if (picked) row.SetResourceReference(Border.BackgroundProperty, "Accent");
             else if (row.IsMouseOver) row.SetResourceReference(Border.BackgroundProperty, "TileRaised");
             else row.Background = Brushes.Transparent;
         }

@@ -1,4 +1,4 @@
-﻿namespace Core.Config;
+namespace Core.Config;
 
 public enum HudNightMode
 {
@@ -35,7 +35,7 @@ public sealed class RaceHudSettings
 {
     public bool ShowPage { get; set; } = true;
 
-    public const int CurrentVersion = 9;
+    public const int CurrentVersion = 13;
 
     public int Version { get; set; }
 
@@ -130,7 +130,15 @@ public sealed class RaceHudSettings
 
     public bool Snap { get; set; } = true;
 
+    public const int MaxSnapGap = 40;
+
+    public int SnapGap { get; set; }
+
     public bool GridShown { get; set; }
+
+    public int CreatorGrid { get; set; } = 4;
+
+    public bool CreatorGridShown { get; set; }
 
     public HudFuelSettings Fuel { get; set; } = new();
 
@@ -152,6 +160,8 @@ public sealed class RaceHudSettings
     public List<string> KnownClasses { get; set; } = new();
     public List<string> KnownCars { get; set; } = new();
     public List<string> KnownTracks { get; set; } = new();
+
+    public List<string> Friends { get; set; } = new();
     public Dictionary<int, string> ClassNames { get; set; } = new();
     public bool ClassNamesRead { get; set; }
 
@@ -180,6 +190,22 @@ public sealed class RaceHudSettings
     public string? NextLayoutHotkey { get; set; }
     public string? PreviousLayoutHotkey { get; set; }
     public string? DismissHotkey { get; set; }
+    public string? ClassSwitchHotkey { get; set; }
+    public string? StopwatchHotkey { get; set; }
+    public string? StopwatchResetHotkey { get; set; }
+    public string? FocusHotkey { get; set; }
+
+    public const int MinFocusSeconds = 2, MaxFocusSeconds = 60, DefaultFocusSeconds = 10;
+
+    public int FocusSeconds { get; set; } = DefaultFocusSeconds;
+
+    public bool HideAllInReplay { get; set; }
+
+    public bool HideAllInGarage { get; set; }
+
+    public const int MinMonitorScale = 50, MaxMonitorScale = 200;
+
+    public Dictionary<string, int> MonitorScales { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string? QuickEditHotkey { get; set; } = QuickEditDefault;
     public const string QuickEditDefault = "Ctrl+Alt+E";
     public string? VrAdjustHotkey { get; set; } = VrAdjustDefault;
@@ -292,10 +318,12 @@ public sealed class RaceHudSettings
     {
         var layout = Layouts.FirstOrDefault(l => IsDefaultName(l.Name));
         if (layout is null || isDefault(layout)) return null;
-        var custom = new HudLayout { Name = UniqueName(SimRacing.Hud.HudPresets.CustomName), Widgets = layout.Widgets, Cars = layout.Cars, Classes = layout.Classes };
+        var custom = new HudLayout { Name = UniqueName(SimRacing.Hud.HudPresets.CustomName), Widgets = layout.Widgets, Cars = layout.Cars, Classes = layout.Classes, Sessions = layout.Sessions, Hotkey = layout.Hotkey };
+        layout.Hotkey = null;
         layout.Widgets = preset().Widgets.Select(w => w.Copy()).ToList();
         layout.Cars = new();
         layout.Classes = new();
+        layout.Sessions = new();
         foreach (var w in layout.Widgets) w.Clamp();
         Layouts.Insert(Layouts.IndexOf(layout) + 1, custom);
         if (IsDefaultName(ActiveLayout)) ActiveLayout = custom.Name;
@@ -326,12 +354,15 @@ public sealed class RaceHudSettings
     public void Normalize(Func<List<HudLayout>> defaults)
     {
         Layouts ??= new();
-        if (Version < 1 && Layouts.Count == 0) Layouts.AddRange(defaults());
+        bool fresh = Version < 1 && Layouts.Count == 0;
+        if (fresh) Layouts.AddRange(defaults());
+        bool before10 = Version < 10, before11 = Version < 11, before12 = Version < 12, before13 = Version < 13;
         bool before2 = Version < 2, before3 = Version < 3, before4 = Version < 4, before5 = Version < 5, before6 = Version < 6, before7 = Version < 7, before8 = Version < 8;
         Version = CurrentVersion;
         Appearance ??= new();
         if (before4) { Appearance.Colors = HudAppearance.DefaultColors; Appearance.Custom = new(); }
         if (before5 && Appearance.Corner == 0) Appearance.Corner = HudAppearance.DefaultCorner;
+        if (before10 && !fresh) Appearance.KeepClassic();
         if (WebPort is < MinWebPort or > MaxWebPort) WebPort = DefaultWebPort;
         ClampVrShift();
         ClampVrPanel();
@@ -344,6 +375,7 @@ public sealed class RaceHudSettings
             layout.Name = string.IsNullOrWhiteSpace(layout.Name) ? "Layout" : layout.Name.Trim();
             if (!names.Add(layout.Name)) { layout.Name = UniqueNameAmong(names, layout.Name); names.Add(layout.Name); }
             layout.Widgets ??= new();
+            if (string.IsNullOrWhiteSpace(layout.Hotkey)) layout.Hotkey = null;
             layout.Widgets.RemoveAll(w => w is null || RemovedKinds.Contains(w.Kind, StringComparer.OrdinalIgnoreCase));
             var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var w in layout.Widgets)
@@ -354,7 +386,10 @@ public sealed class RaceHudSettings
                 OldInputStyles(w);
                 OldWeatherStrip(w);
                 if (before6) InputsShowGear(w);
+                if (before11) InputsRingWithBar(w);
+                if (before12) InputsRingColorsFromBar(w);
                 if (before7) SwitchToNewLooks(w);
+                if (before13) InputsStylesToTicks(w);
                 if (before2) ShowClassesInsteadOfHiding(w);
                 if (before3 || before8 && string.Equals(w.Kind, "tyres", StringComparison.OrdinalIgnoreCase)) ScaleFromNaturalSize(w);
                 w.Name = string.IsNullOrWhiteSpace(w.Name) ? null : w.Name.Trim();
@@ -370,6 +405,11 @@ public sealed class RaceHudSettings
             layout.Cars.RemoveAll(c => !assigned.Add(c));
             layout.Classes = (layout.Classes ?? new()).Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim()).ToList();
             layout.Classes.RemoveAll(c => !assignedClasses.Add(c));
+            layout.Sessions = (layout.Sessions ?? new()).Where(x => !string.IsNullOrWhiteSpace(x)).Select(SessionKind).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var widgetSessions = layout.Widgets.Where(w => w.Sessions.Count > 0).Select(w => w.Sessions.Select(SessionKind).Order(StringComparer.OrdinalIgnoreCase).ToList()).ToList();
+            if (layout.Sessions.Count == 0 && widgetSessions.Count == layout.Widgets.Count && widgetSessions.Count > 0 && widgetSessions.All(x => x.SequenceEqual(widgetSessions[0], StringComparer.OrdinalIgnoreCase)))
+                layout.Sessions = widgetSessions[0].Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (var w in layout.Widgets) w.Sessions.Clear();
         }
         if (OldAutoSwitch == true) CarRulesToLayouts(assigned, assignedClasses);
         OldRules = null;
@@ -389,14 +429,20 @@ public sealed class RaceHudSettings
         Fuel ??= new();
         Fuel.Clamp();
         GridSize = Math.Clamp(GridSize, MinGrid, MaxGrid);
+        FocusSeconds = Math.Clamp(FocusSeconds, MinFocusSeconds, MaxFocusSeconds);
+        if (string.IsNullOrWhiteSpace(FocusHotkey)) FocusHotkey = null;
+        MonitorScales = SimRacing.Hud.MonitorScales.Clean(MonitorScales);
+        SnapGap = Math.Clamp(SnapGap, 0, MaxSnapGap);
+        CreatorGrid = SimRacing.Hud.Widgets.CreatorGrid.Known(CreatorGrid);
         var alerts = new Dictionary<string, HudAlertSetting>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (id, a) in Alerts ?? new()) if (id is not null && a is not null && !RemovedAlerts.Contains(id, StringComparer.OrdinalIgnoreCase)) alerts[id] = a;
+        foreach (var (id, a) in Alerts ?? new()) if (id is not null && a is not null && !RemovedAlerts.Contains(id, StringComparer.OrdinalIgnoreCase)) { a.Normalize(); alerts[id] = a; }
         Alerts = alerts;
         static List<string> Clean(List<string>? list) =>
             (list ?? new()).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).Take(MaxKnown).ToList();
         KnownClasses = Clean(KnownClasses);
         KnownCars = Clean(KnownCars);
         KnownTracks = Clean(KnownTracks);
+        Friends = SimRacing.Hud.Widgets.RowLooks.Clean(Friends);
         ClassNames = (ClassNames ?? new()).Where(c => c.Key > 0 && !string.IsNullOrWhiteSpace(c.Value)).ToDictionary(c => c.Key, c => c.Value.Trim());
         var noteIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         Notes = (Notes ?? new()).Where(n => n is not null && !string.IsNullOrWhiteSpace(n.Track) && !string.IsNullOrWhiteSpace(n.Text)).Take(MaxNotes).ToList();
@@ -430,10 +476,64 @@ public sealed class RaceHudSettings
         if (size.Height > 0 && double.IsFinite(w.H)) w.Scale = w.H / size.Height;
     }
 
+    internal static void InputsStylesToTicks(HudWidgetConfig w)
+    {
+        if (!string.Equals(w.Kind, "inputs", StringComparison.OrdinalIgnoreCase) || w.Options is null) return;
+        string style = w.Options.TryGetValue("style", out var st) && st is not null ? st : SimRacing.Hud.Widgets.InputsWidget.Card;
+        string tach = w.Options.TryGetValue("tach", out var tc) && tc is not null ? tc : "dial";
+        var old = new HashSet<string>((w.Options.TryGetValue("show", out var sh) && sh is not null ? sh : "throttle,brake,clutch,steering,gear,speed,rpm,ring,trace,abs").Split(','));
+        var on = new HashSet<string>();
+        void Keep(params string[] ids) { foreach (var id in ids) if (old.Contains(id)) on.Add(id); }
+        switch (style)
+        {
+            case SimRacing.Hud.Widgets.InputsWidget.Card:
+                on.UnionWith(new[] { "trace", "bars", "throttle", "brake", "gear", "speed" });
+                Keep("abs");
+                break;
+            case SimRacing.Hud.Widgets.InputsWidget.DialOnly:
+                Keep("steering", "speed", "gear", "ring", "abs");
+                on.Add("dial");
+                break;
+            case SimRacing.Hud.Widgets.InputsWidget.TraceRpm:
+                Keep("throttle", "brake", "clutch", "abs");
+                on.UnionWith(new[] { "trace", "bars", "rpm", "gear", "dial" });
+                w.Options["tach"] = "dial";
+                break;
+            case SimRacing.Hud.Widgets.InputsWidget.Bare:
+                Keep("throttle", "brake", "clutch", "steering", "abs");
+                on.Add("trace");
+                break;
+            default:
+                on.UnionWith(old);
+                on.Add("bars");
+                bool gauge = tach != "none" && (old.Contains("gear") || old.Contains("speed") || old.Contains("steering") || old.Contains("ring") || tach != "dial");
+                if (gauge) on.Add("dial");
+                if (tach == "none") { on.Remove("gear"); on.Remove("speed"); w.Options["tach"] = "dial"; }
+                break;
+        }
+        w.Options.Remove("style");
+        w.Options["show"] = string.Join(",", SimRacing.Hud.Widgets.InputsWidget.DefaultShows.Split(',').Where(on.Contains));
+    }
+
     internal static void InputsShowGear(HudWidgetConfig w)
     {
         if (!string.Equals(w.Kind, "inputs", StringComparison.OrdinalIgnoreCase) || w.Options is null || !w.Options.TryGetValue("show", out var show) || show is null) return;
         if (!show.Split(',').Contains("gear")) w.Options["show"] = show.Length == 0 ? "gear" : show + ",gear";
+    }
+
+    internal static void InputsRingWithBar(HudWidgetConfig w)
+    {
+        if (!string.Equals(w.Kind, "inputs", StringComparison.OrdinalIgnoreCase) || w.Options is null || !w.Options.TryGetValue("show", out var show) || show is null) return;
+        var on = show.Split(',');
+        if (on.Contains("rpm") && !on.Contains("ring")) w.Options["show"] = show + ",ring";
+    }
+
+    internal static void InputsRingColorsFromBar(HudWidgetConfig w)
+    {
+        if (!string.Equals(w.Kind, "inputs", StringComparison.OrdinalIgnoreCase) || w.Options is null) return;
+        foreach (var key in SimRacing.Hud.Widgets.RpmOptions.ColorKeys)
+            if (w.Options.TryGetValue(key, out var value) && value is not null && !w.Options.ContainsKey(SimRacing.Hud.Widgets.RpmOptions.Ring + key))
+                w.Options[SimRacing.Hud.Widgets.RpmOptions.Ring + key] = value;
     }
 
     internal static void OldWeatherStrip(HudWidgetConfig w)
@@ -461,7 +561,7 @@ public sealed class RaceHudSettings
             && SimRacing.Hud.HudCatalog.Find(w.Kind) is { } def)
         {
             var before = SimRacing.Hud.Widgets.InputsWidget.Natural(new SimRacing.Hud.HudOptions(def, w));
-            w.Options.Remove("style");
+            w.Options["style"] = SimRacing.Hud.Widgets.InputsWidget.Dial;
             var after = SimRacing.Hud.Widgets.InputsWidget.Natural(new SimRacing.Hud.HudOptions(def, w));
             if (before.Height <= 0 || after.Height <= 0 || !double.IsFinite(w.H)) return;
             double factor = w.H / before.Height;
@@ -475,7 +575,7 @@ public sealed class RaceHudSettings
         if (!string.Equals(w.Kind, "inputs", StringComparison.OrdinalIgnoreCase) || w.Options is null || !w.Options.TryGetValue("style", out var style)) return;
         if (style == "tach")
         {
-            w.Options.Remove("style");
+            w.Options["style"] = SimRacing.Hud.Widgets.InputsWidget.Dial;
             double factor = w.W / 188;
             w.W = Math.Max(1, Math.Round(420 * factor));
             w.H = Math.Max(1, Math.Round(110 * factor));
@@ -483,7 +583,7 @@ public sealed class RaceHudSettings
         else if (style is "strip" or "lights" or "trace" && SimRacing.Hud.HudCatalog.Find(w.Kind) is { } def)
         {
             double oldH = style switch { "strip" => 50, "lights" => 66, _ => SimRacing.Hud.Widgets.InputsWidget.Parse(new SimRacing.Hud.HudOptions(def, w)).Rpm ? 110 : 100 };
-            w.Options.Remove("style");
+            w.Options["style"] = SimRacing.Hud.Widgets.InputsWidget.Dial;
             var after = SimRacing.Hud.Widgets.InputsWidget.Natural(new SimRacing.Hud.HudOptions(def, w));
             if (!double.IsFinite(w.H) || w.H <= 0) return;
             double factor = w.H / oldH;
@@ -516,6 +616,16 @@ public sealed class HudLayout
     public List<HudWidgetConfig> Widgets { get; set; } = new();
     public List<string> Cars { get; set; } = new();
     public List<string> Classes { get; set; } = new();
+    public List<string> Sessions { get; set; } = new();
+    public string? Hotkey { get; set; }
+
+    public bool ShowsIn(string session)
+    {
+        if (Sessions.Count == 0) return true;
+        foreach (var s in Sessions)
+            if (string.Equals(s, session, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
 
     public HudLayout Copy(string name) => new()
     {
@@ -596,7 +706,106 @@ public sealed class HudWidgetConfig
 
     public int VrGroup { get; set; }
 
+    public int ScreenGroup { get; set; }
+
+    public bool KeepInFocus { get; set; }
+
     public Dictionary<string, string> Options { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public List<HudWidgetConfig>? Parts { get; set; }
+
+    public bool Hidden { get; set; }
+
+    public string? Group { get; set; }
+
+    public string? ShowWhen { get; set; }
+
+    public string? RuleSource { get; set; }
+
+    public bool RuleAbove { get; set; }
+
+    public double RuleValue { get; set; } = 3;
+
+    public string? ResizeWith { get; set; }
+
+    public string? Fill { get; set; }
+
+    public string? Clip { get; set; }
+
+    public string? ColorWhen { get; set; }
+
+    public string? ColorSource { get; set; }
+
+    public bool ColorAbove { get; set; } = true;
+
+    public double ColorValue { get; set; } = 0.5;
+
+    public string? ColorOn { get; set; }
+
+    public string? ColorTone { get; set; }
+
+    public string? Animate { get; set; }
+
+    public string? AnimateOn { get; set; }
+
+    public string? AnimateSource { get; set; }
+
+    public string? Enter { get; set; }
+
+    public string? Exit { get; set; }
+
+    public const int MinMotionMs = 100, MaxMotionMs = 1000, DefaultMotionMs = 300;
+
+    public int MotionMs { get; set; } = DefaultMotionMs;
+
+    public bool Still { get; set; }
+
+    public bool Roll { get; set; }
+
+    public const int MaxIdleDim = 120, MinIdleTo = 10, MaxIdleTo = 80;
+
+    public int IdleDim { get; set; }
+
+    public int IdleTo { get; set; } = 40;
+
+    public HudUnits? UnitsSpeed { get; set; }
+
+    public HudUnits? UnitsTemp { get; set; }
+
+    public HudUnits? UnitsFuel { get; set; }
+
+    public HudUnits? UnitsPressure { get; set; }
+
+    public const int MaxRules = 3;
+
+    public List<HudValueRule>? Rules { get; set; }
+
+    public const int MaxPages = 6;
+
+    public int Page { get; set; }
+
+    public List<HudWidgetPage>? Pages { get; set; }
+
+    public string? PageHotkey { get; set; }
+
+    public const int MaxPaintColors = 4;
+
+    public List<string>? PaintColors { get; set; }
+
+    public string? PaintName { get; set; }
+
+    public double CropX { get; set; }
+    public double CropY { get; set; }
+    public double CropW { get; set; }
+    public double CropH { get; set; }
+    public double FullW { get; set; }
+    public double FullH { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Cropped => CropW > 0 && CropH > 0 && FullW > 0 && FullH > 0;
+
+    public const int MaxParts = 24;
+    public const double MinPart = 0.02;
 
     public static string NewId(string kind) => $"{(string.IsNullOrEmpty(kind) ? "widget" : kind)}-{Guid.NewGuid().ToString("N")[..6]}";
 
@@ -623,10 +832,104 @@ public sealed class HudWidgetConfig
         VrTurn = double.IsFinite(VrTurn) ? Math.Clamp(VrTurn, -MaxVrAngle, MaxVrAngle) : 0;
         VrTilt = double.IsFinite(VrTilt) ? Math.Clamp(VrTilt, -MaxVrAngle, MaxVrAngle) : 0;
         VrGroup = Math.Clamp(VrGroup, 0, SimRacing.Hud.Vr.VrGroups.Count);
+        ScreenGroup = Math.Clamp(ScreenGroup, 0, SimRacing.Hud.ScreenGroups.Count);
         Sessions = (Sessions ?? new()).Where(s => !string.IsNullOrWhiteSpace(s)).Select(RaceHudSettings.SessionKind).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (k, v) in Options ?? new()) if (k is not null && v is not null) options[k] = v;
         Options = options;
+        if (Parts is not null)
+        {
+            Parts = Parts.Where(p => p is not null && !string.IsNullOrWhiteSpace(p.Kind) && !string.Equals(p.Kind, Kind, StringComparison.OrdinalIgnoreCase)).Take(MaxParts).ToList();
+            foreach (var part in Parts) part.ClampPart();
+            SimRacing.Hud.Widgets.CreatorGroups.Tidy(Parts);
+        }
+        ClampLook();
+        ClampMotion();
+        if (string.IsNullOrWhiteSpace(PageHotkey)) PageHotkey = null;
+        if (Pages is not null)
+        {
+            Pages = Pages.Where(p => p is not null).Take(MaxPages).ToList();
+            foreach (var page in Pages) page.Clean();
+            if (Pages.Count == 0) Pages = null;
+        }
+        if (PaintColors is not null)
+        {
+            PaintColors = PaintColors.Where(c => SimRacing.Hud.Widgets.PaintColors.Parse(c) is not null).Select(c => c.Trim()).Take(MaxPaintColors).ToList();
+            if (PaintColors.Count == 0) PaintColors = null;
+        }
+        PaintName = PaintColors is null || string.IsNullOrWhiteSpace(PaintName) ? null : PaintName.Trim();
+        Clip = null;
+        Group = null;
+        Page = 0;
+        Animate = AnimateOn = AnimateSource = null;
+        ColorWhen = ColorSource = ColorOn = ColorTone = null;
+        CropX = CropY = CropW = CropH = FullW = FullH = 0;
+    }
+
+    private void ClampMotion()
+    {
+        Enter = SimRacing.Hud.HudMotion.KnownEnter(Enter);
+        Exit = SimRacing.Hud.HudMotion.KnownExit(Exit);
+        MotionMs = Math.Clamp(MotionMs, MinMotionMs, MaxMotionMs);
+        IdleDim = IdleDim <= 0 ? 0 : Math.Clamp(IdleDim, 3, MaxIdleDim);
+        IdleTo = Math.Clamp(IdleTo, MinIdleTo, MaxIdleTo);
+        if (UnitsSpeed is { } speed && !Enum.IsDefined(speed)) UnitsSpeed = null;
+        if (UnitsTemp is { } temp && !Enum.IsDefined(temp)) UnitsTemp = null;
+        if (UnitsFuel is { } fuel && !Enum.IsDefined(fuel)) UnitsFuel = null;
+        if (UnitsPressure is { } pressure && !Enum.IsDefined(pressure)) UnitsPressure = null;
+        if (Rules is not null)
+        {
+            Rules = Rules.Where(r => r is not null).Take(MaxRules).ToList();
+            foreach (var rule in Rules) rule.Clean();
+            if (Rules.Count == 0) Rules = null;
+        }
+    }
+
+    private void ClampLook()
+    {
+        Fill = SimRacing.Hud.Widgets.PartRules.Known(SimRacing.Hud.Widgets.PartRules.Fills, Fill);
+    }
+
+    public void ClampPart()
+    {
+        Parts = null;
+        Hotkey = null;
+        if (string.IsNullOrWhiteSpace(Id)) Id = NewId(Kind);
+        W = double.IsFinite(W) ? Math.Clamp(W, MinPart, 1) : 0.5;
+        H = double.IsFinite(H) ? Math.Clamp(H, MinPart, 1) : 0.5;
+        X = double.IsFinite(X) ? Math.Clamp(X, 0, 1 - W) : 0;
+        Y = double.IsFinite(Y) ? Math.Clamp(Y, 0, 1 - H) : 0;
+        if (Background is { } bg) Background = Math.Clamp(bg, 0, 100);
+        Font = SimRacing.Hud.HudFonts.Known(Font);
+        var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (k, v) in Options ?? new()) if (k is not null && v is not null) options[k] = v;
+        Options = options;
+        ClampLook();
+        Pages = null;
+        PageHotkey = null;
+        PaintColors = null;
+        PaintName = null;
+        Group = string.IsNullOrWhiteSpace(Group) ? null : Group.Trim();
+        Page = Math.Clamp(Page, 0, MaxPages);
+        Clip = SimRacing.Hud.Widgets.PartRules.Known(SimRacing.Hud.Widgets.PartRules.Clips, Clip);
+        Animate = SimRacing.Hud.Widgets.PartRules.Known(SimRacing.Hud.Widgets.PartRules.Animations, Animate);
+        AnimateOn = Animate is null ? null : SimRacing.Hud.Widgets.PartRules.Known(SimRacing.Hud.Widgets.PartRules.Triggers, AnimateOn);
+        AnimateSource = AnimateOn == "change" && !string.IsNullOrWhiteSpace(AnimateSource) ? AnimateSource : null;
+        ColorWhen = SimRacing.Hud.Widgets.PartRules.Known(SimRacing.Hud.Widgets.PartRules.ColorRules, ColorWhen);
+        ColorOn = ColorWhen is null ? null : SimRacing.Hud.Widgets.PartRules.Known(SimRacing.Hud.Widgets.PartRules.ColorTargets, ColorOn);
+        ColorTone = ColorWhen is null ? null : SimRacing.Hud.Widgets.PartRules.Known(SimRacing.Hud.Widgets.PartRules.ColorTones, ColorTone);
+        ColorSource = ColorWhen == "value" && !string.IsNullOrWhiteSpace(ColorSource) ? ColorSource : null;
+        if (!double.IsFinite(ColorValue)) ColorValue = 0.5;
+        if (Cropped && double.IsFinite(CropX + CropY + CropW + CropH + FullW + FullH))
+        {
+            FullW = Math.Clamp(FullW, MinSize, MaxSize);
+            FullH = Math.Clamp(FullH, MinSize, MaxSize);
+            CropW = Math.Clamp(CropW, 0.01, 1);
+            CropH = Math.Clamp(CropH, 0.01, 1);
+            CropX = Math.Clamp(CropX, 0, 1 - CropW);
+            CropY = Math.Clamp(CropY, 0, 1 - CropH);
+        }
+        else CropX = CropY = CropW = CropH = FullW = FullH = 0;
     }
 
     public HudWidgetConfig Copy()
@@ -635,15 +938,55 @@ public sealed class HudWidgetConfig
         copy.Hotkey = null;
         copy.Sessions = new List<string>(Sessions);
         copy.Options = new Dictionary<string, string>(Options, StringComparer.OrdinalIgnoreCase);
+        copy.Parts = Parts?.Select(p => p.Copy()).ToList();
+        copy.PageHotkey = null;
+        copy.Pages = Pages?.Select(p => new HudWidgetPage { Name = p.Name, When = p.When }).ToList();
+        copy.PaintColors = PaintColors is null ? null : new List<string>(PaintColors);
+        copy.Rules = Rules?.Select(r => r.Copy()).ToList();
         return copy;
     }
+}
 
-    public bool ShowsIn(string session)
+public sealed class HudValueRule
+{
+    public string Source { get; set; } = "fuelLaps";
+
+    public bool Above { get; set; }
+
+    public double Limit { get; set; } = 3;
+
+    public string Target { get; set; } = "text";
+
+    public string Tone { get; set; } = "warn";
+
+    public string? Color { get; set; }
+
+    public void Clean()
     {
-        if (Sessions.Count == 0) return true;
-        foreach (var s in Sessions)
-            if (string.Equals(s, session, StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
+        Source = SimRacing.Hud.Widgets.PartRules.SourceOf(Source).Id;
+        if (!double.IsFinite(Limit)) Limit = 0;
+        Limit = Math.Round(Math.Clamp(Limit, -100000, 100000), 3);
+        Target = SimRacing.Hud.Widgets.ValueRules.KnownTarget(Target);
+        Tone = SimRacing.Hud.Widgets.ValueRules.KnownTone(Tone);
+        Color = SimRacing.Hud.HudOptions.ParseColor(Color?.Trim()) is { } rgb ? "#" + rgb.ToString("X6", System.Globalization.CultureInfo.InvariantCulture) : null;
+    }
+
+    public HudValueRule Copy() => (HudValueRule)MemberwiseClone();
+}
+
+public sealed class HudWidgetPage
+{
+    public const int NameLength = 24;
+
+    public string Name { get; set; } = "";
+
+    public string? When { get; set; }
+
+    public void Clean()
+    {
+        Name = (Name ?? "").Trim();
+        if (Name.Length > NameLength) Name = Name[..NameLength].TrimEnd();
+        When = SimRacing.Hud.Widgets.PartRules.Known(SimRacing.Hud.Widgets.CustomPages.Situations, When);
     }
 }
 
@@ -656,6 +999,10 @@ public sealed class TrackNote
     public double? Pct { get; set; }
     public string? Turn { get; set; }
     public string Text { get; set; } = "";
+    public string? Tag { get; set; }
+
+    public const string Brake = "brake", Lift = "lift", Kerb = "kerb", Bump = "bump", Gear = "gear";
+    public static readonly string[] Tags = { Brake, Lift, Kerb, Bump, Gear };
 
     public bool Matches(string track, string config, string car) =>
         string.Equals(Track, track.Trim(), StringComparison.OrdinalIgnoreCase) && string.Equals(Config, config.Trim(), StringComparison.OrdinalIgnoreCase)
@@ -670,6 +1017,7 @@ public sealed class TrackNote
         if (Text.Length > RaceHudSettings.NoteLength) Text = Text[..RaceHudSettings.NoteLength].TrimEnd();
         Pct = Pct is { } p && double.IsFinite(p) ? p - Math.Floor(p) : null;
         Turn = Pct is null || string.IsNullOrWhiteSpace(Turn) ? null : Turn.Trim();
+        Tag = Tag is { } tag && Array.IndexOf(Tags, tag.Trim().ToLowerInvariant()) is >= 0 and var at ? Tags[at] : null;
     }
 }
 
@@ -682,21 +1030,23 @@ public sealed class HudLayoutRule
     public string? Class { get; set; }
 }
 
-public sealed class HudAppearance
+public sealed partial class HudAppearance
 {
-    public const string DefaultColors = "Default", AppColors = "App", CustomColors = "Custom";
+    public const string DefaultColors = "Default", ClassicColors = "Classic", AppColors = "App", CustomColors = "Custom";
+
+    public ThemeColors? Classic { get; set; }
 
     public string Colors { get; set; } = DefaultColors;
 
     public ThemeColors Custom { get; set; } = new();
 
-    public int Background { get; set; } = 75;
+    public int Background { get; set; } = 100;
 
     public int FontScale { get; set; } = 100;
 
     public HudDensity Density { get; set; } = HudDensity.Compact;
 
-    public const int DefaultCorner = 8;
+    public const int DefaultCorner = 0;
 
     public int Corner { get; set; } = DefaultCorner;
 
@@ -710,21 +1060,31 @@ public sealed class HudAppearance
     {
         null or "" => null,
         var c when string.Equals(c, DefaultColors, StringComparison.OrdinalIgnoreCase) => DefaultColors,
+        var c when string.Equals(c, ClassicColors, StringComparison.OrdinalIgnoreCase) => ClassicColors,
         var c when string.Equals(c, AppColors, StringComparison.OrdinalIgnoreCase) => AppColors,
         var c when string.Equals(c, CustomColors, StringComparison.OrdinalIgnoreCase) => CustomColors,
         var c => SimRacing.Hud.HudThemes.Known(c),
     };
 
+    public void KeepClassic()
+    {
+        string? was = KnownColors(Colors);
+        Classic = was == CustomColors ? Custom?.Copy() : SimRacing.Hud.HudThemes.Seeds(was)?.Copy();
+        Colors = ClassicColors;
+    }
+
     public void Clamp()
     {
         Colors = KnownColors(Colors) ?? DefaultColors;
         Custom = SimRacing.Hud.HudThemes.Cleaned(Custom);
+        Classic = Classic is null ? null : SimRacing.Hud.HudThemes.Cleaned(Classic);
         Font = SimRacing.Hud.HudFonts.Known(Font) ?? SimRacing.Hud.HudFonts.Saira;
         Background = Math.Clamp(Background, 0, 100);
         FontScale = 100;
         Density = HudDensity.Compact;
         ReducedMotion = false;
         Corner = Math.Clamp(Corner, 0, 24);
+        CleanOverlayLooks();
     }
 }
 
@@ -748,6 +1108,8 @@ public sealed class HudFuelSettings
 
     public double PitLaneLossSeconds { get; set; } = 25;
 
+    public bool PitExitByLeague { get; set; } = true;
+
     public void Clamp()
     {
         Window = Math.Clamp(Window, 1, 30);
@@ -766,4 +1128,20 @@ public sealed class HudAlertSetting
     public double? Cooldown { get; set; }
     public double? Threshold { get; set; }
     public double? Duration { get; set; }
+    public string? Text { get; set; }
+    public double? PressureMin { get; set; }
+    public double? PressureMax { get; set; }
+    public double? TempMin { get; set; }
+    public double? TempMax { get; set; }
+
+    public void Normalize()
+    {
+        Text = SimRacing.Race.AlertText.Clean(Text);
+        PressureMin = Range(PressureMin, 1000);
+        PressureMax = Range(PressureMax, 1000);
+        TempMin = Range(TempMin, 300);
+        TempMax = Range(TempMax, 300);
+    }
+
+    private static double? Range(double? v, double most) => v is { } x && double.IsFinite(x) && x > 0 ? Math.Min(x, most) : null;
 }

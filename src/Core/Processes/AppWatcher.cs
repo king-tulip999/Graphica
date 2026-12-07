@@ -104,6 +104,21 @@ internal sealed class AppWatcher : IDisposable
     public static HashSet<string> Snapshot()
     {
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var snap = CreateToolhelp32Snapshot(SnapProcess, 0);
+        if (snap == IntPtr.Zero || snap == new IntPtr(-1))
+            return SlowSnapshot(names);
+        try
+        {
+            var entry = new ProcessEntry { Size = (uint)System.Runtime.InteropServices.Marshal.SizeOf<ProcessEntry>() };
+            for (bool more = Process32FirstW(snap, ref entry); more; more = Process32NextW(snap, ref entry))
+                names.Add(Normalize(entry.ExeFile));
+        }
+        finally { CloseHandle(snap); }
+        return names.Count > 0 ? names : SlowSnapshot(names);
+    }
+
+    private static HashSet<string> SlowSnapshot(HashSet<string> names)
+    {
         foreach (var p in Process.GetProcesses())
         {
             try { names.Add(p.ProcessName.ToLowerInvariant()); }
@@ -112,6 +127,36 @@ internal sealed class AppWatcher : IDisposable
         }
         return names;
     }
+
+    private const uint SnapProcess = 0x2;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private struct ProcessEntry
+    {
+        public uint Size;
+        public uint Usage;
+        public uint ProcessId;
+        public IntPtr DefaultHeapId;
+        public uint ModuleId;
+        public uint Threads;
+        public uint ParentProcessId;
+        public int PriorityClassBase;
+        public uint Flags;
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string ExeFile;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint processId);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern bool Process32FirstW(IntPtr snapshot, ref ProcessEntry entry);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern bool Process32NextW(IntPtr snapshot, ref ProcessEntry entry);
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
 
     private void Start()
     {

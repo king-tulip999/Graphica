@@ -43,6 +43,7 @@ public partial class App : Application
             FanService.Run(this);
             return;
         }
+        SimRacing.Hud.HudPainter.TerminalLook = !AppIdentity.IsGraphica;
         bool ranTool = false;
         RunTool(e.Args, ref ranTool);
         if (ranTool) return;
@@ -53,10 +54,14 @@ public partial class App : Application
         Controls.ClickGuard.Install();
         Views.MenuFollow.Install();
         Views.Motion.InstallPress();
+        Views.Flair.InstallButtons();
+        Views.SliderGrab.Install();
+        Views.CardPress.Install();
         Views.Ui.InstallDropDownWheel();
         Controls.SliderFace.InstallDragAnywhere();
         Theme.TipPlacement.Install();
         Views.TextBalance.Install();
+        Views.TerminalFx.Install();
 
         string? screenshotDir = null, perfFile = null, monkeyDir = null, controlsDir = null;
         bool demo = false;
@@ -86,7 +91,7 @@ public partial class App : Application
             }
             if (Environment.ProcessPath is { } self && UpdateService.CanSelfInstall && Handover.ShouldReplace(older.Path, self))
             {
-                RelaunchAfterExit("", UpdateService.SwapSteps(older.Path, self), older.Path);
+                RunAfterExit("restart", UpdateService.SwapSteps(older.Path, self, ""), older.Path);
                 return;
             }
         }
@@ -99,11 +104,16 @@ public partial class App : Application
         TaskScheduler.UnobservedTaskException += (_, args) =>
         {
             LogError(args.Exception);
+            SendReport(args.Exception, crash: false);
             args.SetObserved();
         };
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
         {
-            if (args.ExceptionObject is Exception ex) LogError(ex);
+            if (args.ExceptionObject is Exception ex)
+            {
+                LogError(ex);
+                SendReport(ex, crash: true);
+            }
             SimRacing.Hud.Vr.OpenXrLayer.UnregisterAfterCrash();
             AppServices.Current?.Hardware.EmergencyRestore();
         };
@@ -122,6 +132,7 @@ public partial class App : Application
         {
             config = ConfigStore.Load(out warning);
             if (_copiedOldData) config.Ui.Theme = AppTheme.Glow;
+            ErrorReports.Use(config.ErrorReports);
         }
 
         int themeAt = Array.FindIndex(e.Args, a => a.Equals("--theme", StringComparison.OrdinalIgnoreCase));
@@ -145,6 +156,7 @@ public partial class App : Application
         Theme.Themes.Register(Grr.GrrTheme.Spec);
         if (AppIdentity.IsTecnica || !Theme.Themes.Exists(config.Ui.Theme))
             config.Ui.Theme = AppTheme.Glow;
+        SimRacing.Hud.HudPainter.TerminalLook = !AppIdentity.IsGraphica;
         Theme.Themes.SetOledCustom(config.Ui.OledCustom);
         Theme.Themes.SetAccent(config.Ui.Accent);
         foreach (var themeSet in Theme.ThemeSets.All)
@@ -171,6 +183,7 @@ public partial class App : Application
             _trayWired = true;
         }
 
+        if (SimRacing.Hud.HudPainter.TerminalLook) Core.Services.TerminalLook.Attach(window);
         bool testRun = false;
         StartTestRun(window, e.Args, ref testRun);
         if (testRun) return;
@@ -195,6 +208,7 @@ public partial class App : Application
             Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() => Task.Run(Program.TidyRuntimeFolders)));
         }
 
+        if (!demo && Environment.ProcessPath is { } running) Task.Run(() => UpdateService.DropRollbackCopy(running));
         if (!demo && _services.Displays.RestoreHeldUndo())
             _services.Notify("Display settings reverted", $"{AppIdentity.Name} closed before you chose Keep changes, so the displays went back to how they were.", NoticeKind.Warning, important: true);
         if (warning is not null)
@@ -287,7 +301,7 @@ public partial class App : Application
 
     internal static string BatchPath(string path) => "\"" + path.Replace("%", "%%") + "\"";
 
-    private static string SystemTool(string name) => $"\"%SystemRoot%\\System32\\{name}.exe\"";
+    internal static string SystemTool(string name) => $"\"%SystemRoot%\\System32\\{name}.exe\"";
 
     internal static string SystemExe(string name) => Path.Combine(Environment.SystemDirectory, name + ".exe");
 
@@ -321,9 +335,16 @@ public partial class App : Application
     private void OnUiException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
         e.Handled = true;
+        if (RenderRecovery.IsRenderFailure(e.Exception) && !ScreenshotRunner.Active && !MonkeyRunner.Active && !ControlSweep.Active)
+        {
+            LogError(e.Exception);
+            RenderRecovery.Recover();
+            return;
+        }
         if (_starting && !ScreenshotRunner.Active && !MonkeyRunner.Active && !ControlSweep.Active && PerfProbe.File is null && !_trayWired && MainWindow is not { IsVisible: true })
         {
             LogError(e.Exception);
+            SendReport(e.Exception, crash: true);
             SimRacing.Hud.Vr.OpenXrLayer.UnregisterAfterCrash();
             try { AppServices.Current?.Hardware.EmergencyRestore(); } catch { }
             MessageBox.Show(
@@ -369,6 +390,7 @@ public partial class App : Application
             return;
         }
 
+        SendReport(ex, crash: false);
         MessageBox.Show(
             $"{AppIdentity.Name} hit an unexpected error but is still running.\n\n" + ex.Message +
             $"\n\nDetails were written to {Path.Combine(ConfigStore.Folder, "error.log")}.",
@@ -377,6 +399,12 @@ public partial class App : Application
 
     private static bool _quitOrphan;
 
+    private static void SendReport(Exception ex, bool crash)
+    {
+        if (ScreenshotRunner.Active || MonkeyRunner.Active || ControlSweep.Active || PerfProbe.File is not null || AppServices.Current is { Demo: true }) return;
+        ErrorReports.Record(ex, crash);
+    }
+
     internal static bool ExeMissing(Exception ex) =>
         ex.GetBaseException() is FileNotFoundException or FileLoadException
         && Environment.ProcessPath is { } exe && !AppIdentity.DevBuild && !File.Exists(exe);
@@ -384,7 +412,11 @@ public partial class App : Application
     private const long LogLimit = 1 << 20;
     private static readonly object LogGate = new();
 
-    internal static void LogError(Exception ex)
+    internal static void LogError(Exception ex) => AppendLog(ex.ToString());
+
+    internal static void LogNote(string note) => AppendLog(note);
+
+    private static void AppendLog(string text)
     {
         if (Current is not App || AppServices.Current is { Demo: true }) return;
         lock (LogGate)
@@ -395,7 +427,7 @@ public partial class App : Application
                 string path = Path.Combine(ConfigStore.Folder, "error.log");
                 var info = new FileInfo(path);
                 if (info.Exists && info.Length > LogLimit) File.Move(path, Path.Combine(ConfigStore.Folder, "error.old.log"), overwrite: true);
-                File.AppendAllText(path, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex}\n\n");
+                File.AppendAllText(path, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {text}\n\n");
             }
             catch
             {

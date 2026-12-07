@@ -347,7 +347,7 @@ internal sealed class ThemeWindow : Tile
         row.Children.Add(name);
         Grid.SetColumn(count, 2);
         row.Children.Add(count);
-        var face = new Border { Child = row, Padding = new Thickness(12, 0, 14, 0), Height = 30, BorderThickness = new Thickness(3, 0, 0, 0), BorderBrush = Brushes.Transparent, Background = Brushes.Transparent };
+        var face = new Border { Child = row, Padding = new Thickness(14, 0, 14, 0), Height = 30, BorderThickness = Hairline.Edges(), BorderBrush = Brushes.Transparent, Background = Brushes.Transparent };
         var button = new Button { Style = Ui.Res<Style>("Btn"), Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Stretch, Content = face };
         System.Windows.Automation.AutomationProperties.SetName(button, label);
         var section = new SectionParts { Key = key, Panel = panel, Rail = button, RailFace = face, Dot = dot, Count = count };
@@ -638,8 +638,7 @@ internal sealed class ThemeWindow : Tile
         _active = current;
         if (current is not null)
         {
-            current.RailFace.SetResourceReference(Border.BorderBrushProperty, "Accent");
-            current.RailFace.SetResourceReference(Border.BackgroundProperty, "AccentSoft");
+            Ui.Picked(current.RailFace, true);
             ((TextBlock)((Grid)current.RailFace.Child).Children[1]).FontWeight = FontWeights.SemiBold;
         }
         DrawThumbs();

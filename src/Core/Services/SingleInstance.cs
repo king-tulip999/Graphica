@@ -2,7 +2,7 @@ namespace Core.Services;
 
 internal static class SingleInstance
 {
-    private static string MutexName => $@"Local\{AppIdentity.DataName}.SingleInstance";
+    internal static string MutexName => $@"Local\{AppIdentity.DataName}.SingleInstance";
     private static string ShowEventName => $@"Local\{AppIdentity.DataName}.ShowWindow";
     private static string QuitEventName => $@"Local\{AppIdentity.DataName}.Quit";
 

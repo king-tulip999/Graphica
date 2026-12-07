@@ -86,4 +86,38 @@ internal static class GridLayout
     }
 
     public static int Bottom(IEnumerable<GridBox> boxes) => boxes.Select(b => b.Row + b.Rows).DefaultIfEmpty(0).Max();
+
+    public static int[] SplitEven(IReadOnlyList<double> heights, int columns)
+    {
+        int n = heights.Count;
+        columns = Math.Clamp(columns, 1, Math.Max(1, n));
+        var sum = new double[n + 1];
+        for (int i = 0; i < n; i++) sum[i + 1] = sum[i] + heights[i];
+        var best = new double[columns + 1, n + 1];
+        var cut = new int[columns + 1, n + 1];
+        for (int j = 0; j <= n; j++) best[1, j] = sum[j];
+        for (int k = 2; k <= columns; k++)
+            for (int j = 0; j <= n; j++)
+            {
+                best[k, j] = double.MaxValue;
+                for (int i = 0; i <= j; i++)
+                {
+                    double tallest = Math.Max(best[k - 1, i], sum[j] - sum[i]);
+                    if (tallest <= best[k, j] + 1e-9)
+                    {
+                        best[k, j] = tallest;
+                        cut[k, j] = i;
+                    }
+                }
+            }
+        var column = new int[n];
+        int end = n;
+        for (int k = columns; k >= 1; k--)
+        {
+            int start = k == 1 ? 0 : cut[k, end];
+            for (int i = start; i < end; i++) column[i] = k - 1;
+            end = start;
+        }
+        return column;
+    }
 }

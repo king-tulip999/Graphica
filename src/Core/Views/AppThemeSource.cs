@@ -18,11 +18,16 @@ internal sealed class AppThemeSource : ThemeSource
     private readonly Dictionary<string, ThemeSpec> _specs = new();
     private string? _accentAtStart;
     private string? _accent;
+    private readonly ThemeColors _custom;
+    private ThemeColors _customAtStart;
 
     public AppThemeSource(AppServices app)
     {
         _app = app;
         _accent = _accentAtStart = app.Config.Ui.Accent;
+        var own = app.Config.Ui.OledCustom;
+        _custom = own.InUse && own.Name is null ? own.Colors.Copy() : ThemeColors.Default.Copy();
+        _customAtStart = _custom.Copy();
         Add(GlowId, Themes.AppGlow.Name, ThemeEntry.BuiltIn, null, Themes.AppGlow);
         Add(CustomId, Themes.DefaultCustomName, ThemeEntry.BuiltIn, null, Themes.Custom);
         foreach (var other in Themes.All.Where(t => !AppIdentity.IsTecnica && t.Id != Themes.AppGlow.Id && t.Id != AppTheme.Custom && ThemeSets.For(t.Id) is null))
@@ -70,6 +75,8 @@ internal sealed class AppThemeSource : ThemeSource
     private ThemeSpec SpecOf(ThemeEntry entry)
     {
         var spec = _specs[entry.Id];
+        if (entry.Id == CustomId)
+            return spec with { Colors = CustomPalette.Build(_custom), Dark = CustomPalette.IsDark(_custom) };
         if (entry.Id != GlowId || _accent is null) return spec;
         return GlowAccent.Apply(spec.Colors, _accent).Colors is { } colors ? spec with { Colors = colors } : spec;
     }
@@ -88,7 +95,7 @@ internal sealed class AppThemeSource : ThemeSource
         buttons.Children.Add(Pill("Apply", B("Accent"), B("Accent"), B("OnAccent")));
         buttons.Children.Add(Pill("Cancel", Brushes.Transparent, B("InputEdge"), B("Heading")));
         var chips = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
-        foreach (var key in new[] { "SageDeep", "WarnDeep", "DangerDeep" })
+        foreach (var key in new[] { "Slate", "Sage", "Warn", "Danger" })
             chips.Children.Add(new Border { Width = 22, Height = 6, CornerRadius = ThemeManager.Round(3), Background = B(key), Margin = new Thickness(0, 0, 5, 0) });
         var card = new Border
         {
@@ -145,6 +152,7 @@ internal sealed class AppThemeSource : ThemeSource
 
     public override FrameworkElement? Options(ThemeEntry entry, Action changed)
     {
+        if (entry.Id == CustomId) return CustomRows(changed);
         if (entry.Id != GlowId) return null;
         var stack = new StackPanel();
         stack.Children.Add(Ui.SubHeader("Accent", first: true));
@@ -170,7 +178,27 @@ internal sealed class AppThemeSource : ThemeSource
         return stack;
     }
 
-    public override bool Changed(ThemeEntry entry) => entry.Id != Applied || entry.Id == GlowId && !string.Equals(_accent, _accentAtStart, StringComparison.OrdinalIgnoreCase);
+    private StackPanel CustomRows(Action changed)
+    {
+        var rows = new StackPanel();
+        rows.Children.Add(Ui.SubHeader("Colors", first: true));
+        foreach (var (label, get, set) in new (string, Func<string>, Action<string>)[]
+        {
+            ("Background", () => _custom.Background, v => _custom.Background = v),
+            ("Text", () => _custom.Text, v => _custom.Text = v),
+            ("Edges", () => _custom.Edges, v => _custom.Edges = v),
+            ("Accent", () => _custom.Accent, v => _custom.Accent = v),
+            ("Highlight", () => _custom.Highlight, v => _custom.Highlight = v),
+            ("Good", () => _custom.Success, v => _custom.Success = v),
+            ("Warning", () => _custom.Warning, v => _custom.Warning = v),
+            ("Danger", () => _custom.Error, v => _custom.Error = v),
+        })
+            rows.Children.Add(Ui.FieldRow(label, Pages.RaceHudSection.HexField(get, v => { set(v); changed(); }), 90));
+        return rows;
+    }
+
+    public override bool Changed(ThemeEntry entry) => entry.Id != Applied || entry.Id == GlowId && !string.Equals(_accent, _accentAtStart, StringComparison.OrdinalIgnoreCase)
+        || entry.Id == CustomId && !_custom.SameAs(_customAtStart);
 
     public override void Apply(ThemeEntry entry)
     {
@@ -180,7 +208,11 @@ internal sealed class AppThemeSource : ThemeSource
             _accentAtStart = _app.Config.Ui.Accent;
             _accent = _accentAtStart;
         }
-        else if (entry.Id == CustomId) _app.UseOledColors(null);
+        else if (entry.Id == CustomId)
+        {
+            _app.UseOwnColors(_custom);
+            _customAtStart = _custom.Copy();
+        }
         else if (entry.Id.StartsWith(PresetPrefix, StringComparison.Ordinal)) _app.UseOledColors(entry.Name);
         else if (entry.Id.StartsWith(TeamPrefix, StringComparison.Ordinal)) _app.UsePick(ThemeSets.Teams, entry.Name);
         else _app.SetTheme(_specs[entry.Id].Id);
