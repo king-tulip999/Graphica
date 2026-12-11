@@ -8,7 +8,7 @@
 
 [![Download](https://img.shields.io/github/v/release/king-tulip999/Graphica?label=Download&style=for-the-badge&color=e0157a)](https://github.com/king-tulip999/Graphica/releases/latest)
 &nbsp;
-[![Discord](https://img.shields.io/badge/Discord-Velocita-5865f2?style=for-the-badge)](https://discord.gg/WeWs6spYep)
+[![Discord](https://img.shields.io/badge/Discord-Graphica-5865f2?style=for-the-badge)](https://discord.gg/WeWs6spYep)
 &nbsp;
 ![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-2b2b3a?style=for-the-badge)
 &nbsp;
@@ -19,10 +19,6 @@
 <br>
 
 A livery editor made for iRacing: it loads the car's paint template from iRacing, and every save lands in your iRacing paint folder, ready for the next session.
-
-> Graphica used to be Velocita's Livery Shop. Racing in iRacing is **[Velocita](https://github.com/king-tulip999/Velocita)**; setting up the PC is **[Tecnica](https://github.com/king-tulip999/Tecnica)**. Each app works on its own.
-
-<br>
 
 ## Painting
 
